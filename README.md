@@ -128,13 +128,14 @@ Everything lives under **Tools → Local TTS settings…**. Save applies the cha
 Provider-level settings, **shared across every preset** that uses that provider. Edit once when you move the server; presets don't need editing.
 
 - **VOICEVOX → endpoint** — `http://localhost:50021` by default. Change if you run VOICEVOX on a different host/port (e.g. `http://macmini.local:50021` for a LAN server).
+- **VOICEVOX Nemo → endpoint** — `http://localhost:50121` by default. [Nemo](https://github.com/VOICEVOX/voicevox_nemo_engine) is a sibling engine from the VOICEVOX team with character-less, neutral-sounding voices aimed at business / educational TTS. Same HTTP API as regular VOICEVOX, ships as its own binary on a separate port. Boot both engines if you want to mix regular character voices with Nemo's neutral voices in the same collection — routing handles the dispatch.
 
 ### Presets
 
 A preset is a voice configuration — provider + voice ID + per-voice options (speed, pitch, …). Add, edit, duplicate, or delete presets here. Each preset has:
 
 - **Name** — what shows up in the routing table.
-- **Provider** — which engine to use. Currently only VOICEVOX.
+- **Provider** — which engine to use. Currently VOICEVOX or VOICEVOX Nemo.
 - **Pick voice from server…** (new-preset only) — live-queries VOICEVOX for the speaker list with a built-in test-play button.
 - **Speaker / speed / pitch / intonation / volume** — voice parameters. By default these inherit from **Voice defaults** under the Rules tab; tick the "Use global" checkbox off if you want this preset to pin its own value.
 - **Override global cleanup / regex rules** — opt-in checkboxes. Off (default) means the preset inherits the global Rules. On replaces the global list with the preset's own block.

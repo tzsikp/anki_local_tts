@@ -85,7 +85,8 @@ All settings live under **Tools → Local TTS settings…**. Save applies on nex
 - *Clear cache now* — delete every cached file.
 
 **Providers**
-- VOICEVOX endpoint, shared across every preset that uses VOICEVOX. Change once when you move the server.
+- *VOICEVOX* endpoint (default `http://localhost:50021`) — shared across every preset that uses regular VOICEVOX. Change once when you move the server.
+- *VOICEVOX Nemo* endpoint (default `http://localhost:50121`) — the [Nemo engine](https://github.com/VOICEVOX/voicevox_nemo_engine) is a sibling project with character-less, neutral voices aimed at business / educational TTS. Same HTTP API, runs as its own binary on a different port. Boot both engines if you want regular voices on some cards and Nemo voices on others; routing decides which preset plays where.
 
 **Presets**
 A preset is provider + voice ID + per-voice options.
