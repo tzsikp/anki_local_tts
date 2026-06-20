@@ -47,10 +47,11 @@ class VoicevoxProvider:
     name = "voicevox"
     display_name = "VOICEVOX"
     display_language = "Japanese"
+    DEFAULT_ENDPOINT = "http://localhost:50021"
 
     def provider_options_schema(self) -> dict[str, Any]:
         return {
-            "endpoint": {"type": "string", "default": "http://localhost:50021"},
+            "endpoint": {"type": "string", "default": self.DEFAULT_ENDPOINT},
         }
 
     def options_schema(self) -> dict[str, Any]:
@@ -62,9 +63,8 @@ class VoicevoxProvider:
             "volume": {"type": "number", "default": 1.0, "min": 0.0, "max": 4.0},
         }
 
-    @staticmethod
-    def _endpoint(provider_settings: dict[str, Any]) -> str:
-        return (provider_settings.get("endpoint") or "http://localhost:50021").rstrip("/")
+    def _endpoint(self, provider_settings: dict[str, Any]) -> str:
+        return (provider_settings.get("endpoint") or self.DEFAULT_ENDPOINT).rstrip("/")
 
     def synthesize(
         self,

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from .base import Provider, ProviderError
 from .voicevox import VoicevoxProvider
+from .voicevox_nemo import VoicevoxNemoProvider
 
 
 class ProviderRegistry:
@@ -28,7 +29,11 @@ class ProviderRegistry:
         """Registry preloaded with every built-in provider."""
         reg = cls()
         reg.register(VoicevoxProvider())
+        reg.register(VoicevoxNemoProvider())
         return reg
 
 
-__all__ = ["Provider", "ProviderError", "ProviderRegistry", "VoicevoxProvider"]
+__all__ = [
+    "Provider", "ProviderError", "ProviderRegistry",
+    "VoicevoxProvider", "VoicevoxNemoProvider",
+]
