@@ -67,6 +67,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(_scroll(self._build_presets_tab()), "Presets")
         tabs.addTab(_scroll(self._build_rules_tab()), "Rules")
         tabs.addTab(_scroll(self._build_routing_tab()), "Routing")
+        tabs.addTab(_scroll(self._build_audio_export_tab()), "Audio export")
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -398,6 +399,102 @@ class SettingsDialog(QDialog):
         for table in (self._routing_deck, self._routing_notetype, self._routing_lang):
             table.update_preset_options(names)
 
+    # ---------------- Audio export ----------------
+
+    def _build_audio_export_tab(self) -> QWidget:
+        tab = QWidget()
+        outer = QVBoxLayout(tab)
+        outer.setContentsMargins(16, 16, 16, 16)
+        outer.setSpacing(12)
+
+        outer.addWidget(_section_label(
+            "Optional: persist synthesized audio into a note field so it plays on "
+            "AnkiMobile / AnkiDroid, which can't run a local TTS engine. Off by "
+            "default — the runtime cache under user_files/cache/ never touches "
+            "collection.media unless this is enabled."
+        ))
+
+        self._save_audio_enabled = QCheckBox("Save generated audio to note fields")
+        self._save_audio_enabled.setChecked(getattr(self._cfg, "save_audio_enabled", False))
+        outer.addWidget(self._save_audio_enabled)
+
+        shortcut_row = QHBoxLayout()
+        shortcut_row.addWidget(QLabel("Keyboard shortcut (save current card):"))
+        self._save_audio_shortcut = QLineEdit(getattr(self._cfg, "save_audio_shortcut", "Ctrl+Shift+O"))
+        self._save_audio_shortcut.setPlaceholderText("e.g. Ctrl+Shift+O — leave empty to disable")
+        self._save_audio_shortcut.setMaximumWidth(200)
+        shortcut_row.addWidget(self._save_audio_shortcut)
+        shortcut_row.addStretch(1)
+        outer.addLayout(shortcut_row)
+        shortcut_hint = QLabel(
+            "Qt key-sequence text (Ctrl/Shift/Alt+Key). Qt automatically swaps "
+            "Ctrl↔Cmd on macOS, so \"Ctrl+Shift+O\" is Cmd+Shift+O there and "
+            "literal Ctrl+Shift+O on Windows/Linux. Also available as a 🔊 "
+            "button in the note editor toolbar (Browse / Add / review answer side)."
+        )
+        shortcut_hint.setStyleSheet("color: gray;")
+        shortcut_hint.setWordWrap(True)
+        outer.addWidget(shortcut_hint)
+
+        box = QGroupBox("Field mapping — per note type, source field → audio field")
+        box_layout = QVBoxLayout(box)
+        box_layout.setContentsMargins(10, 10, 10, 10)
+        box_layout.setSpacing(8)
+
+        from aqt import mw
+        notetype_options = self._notetype_options(mw)
+        field_names_by_notetype = self._field_names_by_notetype(mw, notetype_options)
+        self._audio_field_map = _NotetypeFieldMapEditor(
+            notetype_options, field_names_by_notetype,
+            getattr(self._cfg, "save_audio_field_map", {}),
+        )
+        box_layout.addWidget(self._audio_field_map)
+
+        hint = QLabel(
+            "Mappings are scoped per note type, so the same generic field name on "
+            "two unrelated note types can never cross-wire. Both dropdowns only "
+            "offer field names that actually exist on the selected note type — a "
+            "row showing “⚠ … (missing)” means the field was renamed or removed "
+            "since this was configured; fix or remove that row.\n\n"
+            "While reviewing, a played field's text is matched against the source "
+            "fields configured for that note. If exactly one matches, its audio is "
+            "saved into the mapped audio field — but only while that field is "
+            "still empty, so e.g. sentence_jp2's audio can never overwrite "
+            "sentence_jp1_audio, and existing manual edits are never clobbered. A "
+            "brief on-screen message confirms each auto-save.\n\n"
+            "“Local TTS: save audio for this card” (Tools menu, the shortcut "
+            "above, or the 🔊 editor-toolbar button) synthesizes every mapped "
+            "field on the current note in one press and overwrites its audio "
+            "field — use it to backfill a card you've already reviewed or one "
+            "that's only partially played (e.g. hidden \"more sentences\").\n\n"
+            "Saved files reuse the cache's own format (Opus if ffmpeg is set up, "
+            "otherwise WAV); AnkiDroid plays both, AnkiMobile's Opus support can "
+            "vary by version.\n\n"
+            "To avoid double playback on desktop once a field is filled, wrap the "
+            "live tag in a conditional so it only fires while the audio field is "
+            "empty:\n"
+            "{{^sentence_jp1_audio}}{{tts ja_JP voices=LocalTTS:sentence_jp1}}"
+            "{{/sentence_jp1_audio}}{{sentence_jp1_audio}}"
+        )
+        hint.setStyleSheet("color: gray;")
+        hint.setWordWrap(True)
+        outer.addWidget(box, 1)
+        outer.addWidget(hint)
+        return tab
+
+    def _field_names_by_notetype(self, mw, notetype_options: list[tuple[str, str]]) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for notetype_id, _name in notetype_options:
+            try:
+                model = mw.col.models.get(int(notetype_id))
+                out[notetype_id] = mw.col.models.field_names(model) if model else []
+            except Exception:
+                out[notetype_id] = []
+        return out
+
+    def _collect_save_audio_enabled(self) -> bool:
+        return bool(self._save_audio_enabled.isChecked())
+
     # ---------------- Combo helpers ----------------
 
     def _refresh_preset_combo(self, combo: QComboBox, current: str) -> None:
@@ -428,6 +525,9 @@ class SettingsDialog(QDialog):
         self._cfg.routing.by_deck = self._routing_deck.to_dict()
         self._cfg.routing.by_notetype = self._routing_notetype.to_dict()
         self._cfg.routing.by_language = self._routing_lang.to_dict()
+        self._cfg.save_audio_enabled = self._collect_save_audio_enabled()
+        self._cfg.save_audio_field_map = self._audio_field_map.to_dict()
+        self._cfg.save_audio_shortcut = self._save_audio_shortcut.text().strip()
 
         errors = self._cfg.validation_errors()
         if errors:
@@ -921,3 +1021,113 @@ class _RoutingTable(QWidget):
             if key and preset:
                 out[key] = preset
         return out
+
+
+class _NotetypeFieldMapEditor(QWidget):
+    """Per-note-type source-field -> audio-field mapping for Audio export.
+
+    A note-type dropdown selects which mapping is being edited; the table
+    below it holds that note type's rows. Both field columns are combo
+    boxes constrained to the selected note type's actual field names, so
+    a misspelled field name — the original bug report for this feature —
+    is structurally impossible rather than merely validated after the
+    fact. A row whose saved value no longer exists on the note type (e.g.
+    renamed after configuring) shows as "⚠ name (missing)" so it's still
+    visible and editable rather than silently dropped.
+    """
+
+    def __init__(
+        self,
+        notetype_options: list[tuple[str, str]],
+        field_names_by_notetype: dict[str, list[str]],
+        data: dict[str, dict[str, str]],
+    ) -> None:
+        super().__init__()
+        self._field_names_by_notetype = field_names_by_notetype
+        self._maps: dict[str, dict[str, str]] = {k: dict(v) for k, v in data.items()}
+        self._current_id: str | None = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Note type:"))
+        self._notetype_combo = QComboBox()
+        for notetype_id, name in notetype_options:
+            self._notetype_combo.addItem(name, notetype_id)
+        top.addWidget(self._notetype_combo, 1)
+        outer.addLayout(top)
+
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["Source field", "Audio field"])
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        outer.addWidget(self.table)
+
+        btns = QHBoxLayout()
+        add_btn = QPushButton("Add")
+        add_btn.clicked.connect(lambda: self._append_row("", ""))
+        del_btn = QPushButton("Remove")
+        del_btn.clicked.connect(self._remove_selected)
+        btns.addWidget(add_btn)
+        btns.addWidget(del_btn)
+        btns.addStretch(1)
+        outer.addLayout(btns)
+
+        if notetype_options:
+            self._load_notetype(notetype_options[0][0])
+        # Connected after the initial load so switching notetypes always
+        # flushes a real previous selection, never the pre-load None.
+        self._notetype_combo.currentIndexChanged.connect(self._on_notetype_changed)
+
+    def _make_field_combo(self, current: str) -> QComboBox:
+        combo = QComboBox()
+        names = self._field_names_by_notetype.get(self._current_id, []) if self._current_id else []
+        combo.addItem("(choose field)", "")
+        for name in names:
+            combo.addItem(name, name)
+        if current and current not in names:
+            combo.addItem(f"⚠ {current} (missing)", current)
+        idx = combo.findData(current) if current else 0
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        return combo
+
+    def _append_row(self, source: str, audio: str) -> None:
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        self.table.setCellWidget(row, 0, self._make_field_combo(source))
+        self.table.setCellWidget(row, 1, self._make_field_combo(audio))
+
+    def _remove_selected(self) -> None:
+        rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
+        for row in rows:
+            self.table.removeRow(row)
+
+    def _flush_current(self) -> None:
+        if self._current_id is None:
+            return
+        mapping: dict[str, str] = {}
+        for row in range(self.table.rowCount()):
+            source_combo = self.table.cellWidget(row, 0)
+            audio_combo = self.table.cellWidget(row, 1)
+            source = source_combo.currentData() if isinstance(source_combo, QComboBox) else ""
+            audio = audio_combo.currentData() if isinstance(audio_combo, QComboBox) else ""
+            if source and audio:
+                mapping[source] = audio
+        self._maps[self._current_id] = mapping
+
+    def _load_notetype(self, notetype_id: str) -> None:
+        self._current_id = notetype_id
+        self.table.setRowCount(0)
+        for source, audio in self._maps.get(notetype_id, {}).items():
+            self._append_row(source, audio)
+
+    def _on_notetype_changed(self, _index: int) -> None:
+        self._flush_current()
+        self._load_notetype(self._notetype_combo.currentData())
+
+    def to_dict(self) -> dict[str, dict[str, str]]:
+        self._flush_current()
+        return {k: v for k, v in self._maps.items() if v}

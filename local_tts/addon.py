@@ -32,10 +32,11 @@ class LocalTTSAddon:
                                 ffmpeg_override=self.config.ffmpeg_path)
         self.router = Router(self.config)
         self.player: LocalTTSPlayer | None = None
+        self._save_audio_shortcut = None
 
     def install(self) -> None:
         """Register our TTS player with Anki. Safe to call once per session."""
-        from aqt import mw
+        from aqt import gui_hooks, mw
         from aqt.sound import av_player
         from aqt.utils import showWarning
 
@@ -48,6 +49,8 @@ class LocalTTSAddon:
         log.info("registered TTSProcessPlayer with av_player")
 
         self._install_menu()
+        self._rebind_save_audio_shortcut()
+        gui_hooks.editor_did_init_buttons.append(self._add_editor_button)
 
     def _install_menu(self) -> None:
         from aqt import mw
@@ -60,6 +63,67 @@ class LocalTTSAddon:
         self._routes_menu = QMenu("Local TTS · Routes", mw)
         self._routes_menu.aboutToShow.connect(self._rebuild_routes_menu)
         mw.form.menuTools.addMenu(self._routes_menu)
+
+        # No key sequence set here — a QAction's shortcut only fires as a
+        # WindowShortcut, which Anki's review webview (a separate native
+        # widget) swallows before Qt's action dispatch ever sees the key.
+        # The real keybinding is the ApplicationShortcut QShortcut set up
+        # in `_rebind_save_audio_shortcut`; this action is click-only.
+        save_audio_action = QAction("Local TTS: save audio for this card", mw)
+        save_audio_action.triggered.connect(self.save_audio_for_current_card)
+        mw.form.menuTools.addAction(save_audio_action)
+
+    def _rebind_save_audio_shortcut(self) -> None:
+        """(Re)bind the configurable save-audio hotkey. Uses an
+        ApplicationShortcut-context QShortcut rather than a QAction
+        shortcut so it still fires while the Reviewer's webview has
+        keyboard focus. Called at install and whenever Settings saves a
+        new key sequence."""
+        from aqt import mw
+        from aqt.qt import QKeySequence, QShortcut, Qt
+
+        if self._save_audio_shortcut is not None:
+            self._save_audio_shortcut.setEnabled(False)
+            self._save_audio_shortcut.deleteLater()
+            self._save_audio_shortcut = None
+
+        seq = getattr(self.config, "save_audio_shortcut", "") or ""
+        if not seq:
+            log.info("save-audio shortcut disabled (empty)")
+            return
+        shortcut = QShortcut(QKeySequence(seq), mw)
+        shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        shortcut.activated.connect(self.save_audio_for_current_card)
+        self._save_audio_shortcut = shortcut
+        log.info("save-audio shortcut bound to %r", seq)
+
+    def _add_editor_button(self, buttons: list, editor) -> None:
+        """Editor toolbar button — works in the Browser, Add dialog, and
+        the Reviewer's answer-side editor alike, unlike the Tools-menu
+        entry which only knows about `mw.reviewer.card`."""
+        button = editor.addButton(
+            icon=None,
+            cmd="local_tts_save_audio",
+            func=self._save_audio_from_editor,
+            tip="Local TTS: save audio for this note",
+            label="🔊",
+        )
+        buttons.append(button)
+
+    def _save_audio_from_editor(self, editor) -> None:
+        from aqt import mw
+        from aqt.utils import tooltip
+
+        note = editor.note
+        if note is None:
+            tooltip("Local TTS: no note is open.", period=3000)
+            return
+        card = getattr(editor, "card", None)
+
+        def on_success() -> None:
+            mw.taskman.run_on_main(editor.loadNoteKeepingFocus)
+
+        self._save_audio_for_note(note, card, on_success=on_success)
 
     def _rebuild_routes_menu(self) -> None:
         from aqt.qt import QAction
@@ -163,6 +227,104 @@ class LocalTTSAddon:
         from .gui import open_settings
         open_settings(self)
 
+    def save_audio_for_current_card(self) -> None:
+        """Manual export path (Tools menu / configurable shortcut). Resolves
+        the current review card and delegates to `_save_audio_for_note`."""
+        from aqt import mw
+        from aqt.utils import tooltip
+
+        if mw.state != "review" or not mw.reviewer or not mw.reviewer.card:
+            log.info("save audio: not in review or no current card (state=%r)", mw.state)
+            tooltip("Local TTS: open a card in Review to save its audio.", period=3000)
+            return
+        card = mw.reviewer.card
+        self._save_audio_for_note(card.note(), card)
+
+    def _save_audio_for_note(self, note, card, *, on_success=None) -> None:
+        """Synthesizes and stores audio for every `save_audio_field_map`
+        source field present on `note`, overwriting its mapped audio
+        field. Shared by the Tools-menu/shortcut path (has a `card`, so
+        deck/notetype routing applies) and the editor-button path (`card`
+        may be None, e.g. in the Add dialog — falls back to notetype-only
+        routing). One call preps the whole note for mobile, unlike the
+        auto-fill in `player._maybe_auto_save_audio` which only fills
+        empty fields as you review. Runs synthesis off the main thread."""
+        from aqt import mw
+        from aqt.utils import tooltip
+
+        from .export import validate_field_map
+
+        notetype = note.note_type()
+        notetype_id = notetype["id"] if notetype else None
+        notetype_name = notetype["name"] if notetype else str(notetype_id)
+        field_map = (getattr(self.config, "save_audio_field_map", {}) or {}).get(
+            str(notetype_id), {})
+        if not field_map:
+            log.info("save audio: no field mapping configured for notetype %r", notetype_name)
+            tooltip(f"Local TTS: no audio field mapping configured for note type "
+                    f"\"{notetype_name}\" (Settings → Audio export).", period=4000)
+            return
+        if self.player is None:
+            log.warning("save audio: player not initialized")
+            return
+
+        note_keys = set(note.keys())
+        problems = validate_field_map(field_map, note_keys)
+        if problems:
+            log.warning("save audio: field-map problems for notetype %r: %s",
+                        notetype_name, problems)
+            tooltip(f"Local TTS: audio-export mapping for \"{notetype_name}\" has a "
+                    f"misconfigured field — {'; '.join(problems)}. "
+                    "Check Settings → Audio export.", period=6000)
+            return
+
+        targeted = [(src, dst) for src, dst in field_map.items() if note[src].strip()]
+        if not targeted:
+            log.info("save audio: no mapped fields with text on this note "
+                      "(notetype=%r, map=%s)", notetype_name, field_map)
+            tooltip("Local TTS: no mapped fields with text on this card.", period=3000)
+            return
+
+        if card is not None:
+            preset = self.router.resolve_for_card(card, None)
+        else:
+            preset = self.router.resolve(deck_id=None, notetype_id=notetype_id, lang=None)
+        if preset is None:
+            log.warning("save audio: no preset resolved (card=%s)", card is not None)
+            tooltip("Local TTS: no preset resolved — check routing/default preset.", period=4000)
+            return
+        log.info("save audio: synthesizing %d field(s) with preset=%r",
+                  len(targeted), preset.name)
+        player = self.player
+
+        def task() -> list[tuple[str, object]]:
+            return [(dst, player.synthesize_to_cache(note[src], preset)) for src, dst in targeted]
+
+        def on_done(fut) -> None:
+            from .export import fill_field, store_and_reference
+
+            try:
+                results = fut.result()
+            except Exception as exc:
+                log.error("save audio for note failed: %s", exc)
+                tooltip(f"Local TTS: save failed — {exc}", period=5000)
+                return
+            wrote = 0
+            for dst, cached in results:
+                if cached is None:
+                    continue
+                sound_tag = store_and_reference(mw.col, cached, self.cache.ffmpeg)
+                if fill_field(note, dst, sound_tag, overwrite=True):
+                    wrote += 1
+            if wrote:
+                mw.col.update_note(note)
+            log.info("save audio: wrote %d field(s)", wrote)
+            tooltip(f"Local TTS: saved audio for {wrote} field(s).", period=3000)
+            if on_success is not None:
+                on_success()
+
+        mw.taskman.run_in_background(task, on_done)
+
     def apply_config(self, new_cfg: Config) -> None:
         """Replace the running config and rebuild dependent state.
 
@@ -177,5 +339,6 @@ class LocalTTSAddon:
         self.router = Router(new_cfg)
         if self.player is not None:
             self.player.reset_notifications()
+        self._rebind_save_audio_shortcut()
         log.info("config reloaded; presets=%d default=%r",
                  len(new_cfg.presets), new_cfg.default_preset)

@@ -22,7 +22,7 @@ If you find yourself copy-pasting from `awesometts/`, stop and re-derive the sma
 ## 2. Non-negotiable design rules
 
 1. **Local AI providers only** for the MVP. VOICEVOX first. Piper, Style-Bert-VITS2, Coqui, and other self-hosted/HTTP-local engines after. Cloud providers are explicitly out of scope — the whole reason this exists is that cloud TTS handles Japanese poorly.
-2. **No pre-generated media.** Audio lives in a runtime cache keyed by `(preset config + processed text)`. The cache is disposable; it must never write into the Anki `collection.media` folder.
+2. **No pre-generated media.** Audio lives in a runtime cache keyed by `(preset config + processed text)`. The cache is disposable; it must never write into the Anki `collection.media` folder. **One sanctioned, opt-in exception:** the Audio export feature (`export.py`, gated by `cfg.save_audio_enabled`, off by default) persists cache files into `collection.media` and a note field, because AnkiMobile/AnkiDroid cannot run a local engine at all and this is the only way to get audio there. It never touches media unless the user turns it on.
 3. **Presets are the unit of configuration.** Provider, voice, speed, regex rules all live on a named preset. Card templates do **not** name presets — a central routing table (per-deck → per-notetype → per-language → default) decides which preset plays. See §3.
 4. **No provider-specific code outside `providers/`.** VOICEVOX is the first adapter, not the architecture. The rest of the addon must talk to providers exclusively through the abstract `Provider` interface (§6). If you find yourself importing `voicevox` from `player.py`, `cache.py`, `presets.py`, or the GUI, you've leaked the abstraction. Swapping to Piper or Style-Bert-VITS2 later must be: add a file under `providers/`, register it, done.
 5. **Transparent text processing.** Built-in cleanup pipeline is fixed and documented (HTML strip → ruby → bracket readings → cloze braces). Anything language-specific beyond that must be expressed as user-visible regex rules on the preset. No hidden NLP, no auto-language detection, no silent "smart" rewrites.
@@ -110,6 +110,7 @@ local_tts/
     piper.py             # later
     generic_http.py      # later
   player.py              # TTSProcessPlayer subclass; resolves effective preset, async dispatch
+  export.py              # opt-in: match played text to a note field, save into collection.media
   gui/
     settings.py          # Global Settings dialog: General / Providers / Presets / Rules / Routing
     preset_editor.py     # CRUD preset; voice picker + test-play; per-option inherit checkboxes
@@ -157,6 +158,21 @@ Keep modules small and pure where possible. Everything under `text/` plus `audio
   "split_marker": "・",
   "split_pause_length": 0.03,
   "split_digits_auto": false,
+  // Digit runs → classical kanji before synthesis (1990 → 千九百九十).
+  // See text/digit_kanji.py.
+  "digits_to_kanji": true,
+  // Opt-in export into collection.media — the sanctioned exception to
+  // rule #2 in §2. Off by default. See §6c.
+  "save_audio": {
+    "enabled": false,
+    // Keyed by notetype id (str) so the same generic field name on two
+    // different notetypes can't cross-wire. See §6c.
+    "field_map": { "1707111111111": { "sentence_jp1": "sentence_jp1_audio" } },
+    // Qt portable key-sequence text. Qt swaps Ctrl<->Cmd on macOS, so this
+    // reads as Cmd+Shift+O there. Empty string disables the hotkey (the
+    // Tools-menu item and editor button still work by click).
+    "shortcut": "Ctrl+Shift+O"
+  },
   // Cross-provider numeric voice defaults. A preset whose options omit
   // any of these keys inherits the global value. See §6a.
   "voice_defaults": { "speed": 1.0, "pitch": 0.0, "intonation": 1.0, "volume": 1.0 },
@@ -242,6 +258,21 @@ GUI implementation: per inheritable schema key, the preset editor wraps the widg
 
 Current uses: `extra="split=<marker>|<length>"` when the marker is present in `processed`. Avoid abusing this for anything that *could* live on the preset — it's an escape hatch for true synthesis-time modifiers.
 
+### 6c. Audio export (`export.py`)
+
+Opt-in, off by default (`cfg.save_audio_enabled`). `player.py:synthesize_to_cache` factors the cleanup→cache→provider pipeline out of `_play` so both live playback and this feature synthesize identically.
+
+- **The problem it solves:** `TTSTag` only carries the rendered `field_text`, not the source field name (Anki consumes that during template rendering). So the source field must be recovered by matching played text back to the note. `export.match_audio_field(note_fields, field_text, field_map)` requires an **exact, unique** match among the configured `save_audio_field_map` source fields — zero or multiple matches return `None` and nothing is written. This is what prevents one example-sentence field's audio from ever landing in another's audio field.
+- **Matching gotcha (fixed 2026-07-01):** Anki hands the TTS tag already-HTML-stripped `field_text`, but the note's raw field value can still carry markup (e.g. a `<span class="c1">` highlight around the target word in sentence-mining note types like Migaku/Dekiru-style decks). `export._norm()` therefore strips HTML from the note field before comparing — and then discards whitespace entirely (not just collapses it), because Anki's own stripper doesn't necessarily insert a space at every inline-tag boundary the way `BeautifulSoup.get_text(" ")` does, so incidental spacing can differ between the two sides even after both are HTML-stripped. Since Japanese has no meaningful inter-word spacing, ignoring whitespace for matching is safe. Symptom when this was broken: the manual shortcut/editor-button save always worked (it writes straight to the known mapped field, no text matching involved) while auto-fill during normal review silently never fired for any field containing inline HTML — diagnosed via `user_files/log/local_tts.log`'s repeated "no unique field-map match" entries.
+- **Auto-fill** (`player._maybe_auto_save_audio`, called from `_on_done` on the main thread after every successful play): matches, then writes only if the target audio field is currently empty (`export.fill_field(..., overwrite=False)`). Never overwrites a manual edit. Every branch — disabled, no field map, no reviewer card, no unique match, already filled, success — logs at DEBUG/INFO so a silent no-op is diagnosable from `user_files/log/local_tts.log` instead of just "nothing happened".
+- **Manual save** — `addon._save_audio_for_note(note, card, on_success=None)` is the shared core: resolves a preset (`router.resolve_for_card` if `card` is given, else `router.resolve(deck_id=None, notetype_id=<from note>, lang=None)` — the Add-dialog case has no card yet), synthesizes every mapped field present via `player.synthesize_to_cache` in the background, then writes with `overwrite=True`. Three entry points share it:
+  - `addon.save_audio_for_current_card` — Tools menu, uses `mw.reviewer.card`.
+  - A `QShortcut` (not a `QAction` shortcut — see below) bound in `addon._rebind_save_audio_shortcut`, key sequence from `cfg.save_audio_shortcut`.
+  - `addon._add_editor_button` / `_save_audio_from_editor` via `gui_hooks.editor_did_init_buttons` — a 🔊 button that works in the Browser, Add dialog, and the Reviewer's answer-side editor, calling `editor.loadNoteKeepingFocus()` on completion to refresh the webview.
+- **Shortcut binding pitfall:** a `QAction`'s `.setShortcut()` only registers a `WindowShortcut`, which Anki's review webview (a separate native widget with its own keyboard focus) swallows before Qt's action dispatch ever sees the key — the action never fires while reviewing. Fix: bind a plain `QShortcut(seq, mw)` with `Qt.ShortcutContext.ApplicationShortcut` instead; that still fires regardless of which child widget has focus. The Tools-menu `QAction` is deliberately left without a shortcut (click-only); `_rebind_save_audio_shortcut` owns the actual keybinding and is called from both `install()` and `apply_config()` so editing the shortcut in Settings takes effect immediately.
+- **Media write & format (fixed 2026-07-01):** `export.store_and_reference(col, cache_path, ffmpeg)` no longer reuses the cache's format as-is — it transcodes to MP3 via `ffmpeg` first (falls back to the raw cache bytes if `ffmpeg` is `None` or the transcode fails). This exists because iOS cannot decode Opus-in-Ogg at all — the live-playback cache's Opus files (`cache.py:_encode_opus`, `-f ogg`) use exactly that container, and only Opus-in-`.caf` (which nothing here produces) actually decodes on AnkiMobile. A synced Ogg-Opus file therefore played on desktop but silently failed on iPhone with no error anywhere. MP3 was chosen over CAF because it's unambiguously supported by every Anki client (desktop, AnkiWeb's browser `<audio>`, AnkiDroid, AnkiMobile) with no container/version caveats, at a negligible size cost for TTS speech (measured: ~64kbps MP3 vs. the cache's 32kbps Opus is roughly +6KB per ~4.5s clip, i.e. ~6MB extra per 1000 exported cards — trivial against AnkiWeb's media quota). Both callers (`player._maybe_auto_save_audio`, `addon._save_audio_for_note`) pass `self._addon.cache.ffmpeg` / `self.cache.ffmpeg` through. Reuses the cache's own content-hash stem as the desired media name (new `.mp3` extension on success, so re-saving identical source audio still dedups) and returns a `[sound:...]` tag.
+- `export.py` has no hard `anki` import — `col`/`note` are used structurally so `match_audio_field`/`fill_field`/`store_and_reference` stay unit-testable with plain fakes (see `tests/test_export.py`).
+
 ---
 
 ## 7. Cleanup pipeline — exact spec
@@ -316,11 +347,14 @@ GitHub remote: `tzsikp/anki_local_tts` (over SSH alias `github.tzsikp`).
 
 ## 10. Status
 
-**End-to-end working in Anki against VOICEVOX, shipped on AnkiWeb (listing `1279936795`).** Last touched 2026-06-07.
+**End-to-end working in Anki against VOICEVOX, shipped on AnkiWeb (listing `1279936795`).** Last touched 2026-07-01.
 
 What's done:
-- Full package per §4 — `addon.py`, `config.py`, `presets.py`, `routing.py`, `cache.py`, `audio.py`, `player.py`, `_log.py`, `text/{cleanup,regex_rules,auto_marker}.py`, `providers/{base,voicevox}.py`, `gui/{settings,preset_editor}.py`.
-- **Tabbed Settings dialog** (General / Providers / Presets / Rules / Routing). Each tab is wrapped in a `QScrollArea` and the dialog is resizable down to `420×320`; initial size clamps to ~85% of available screen so the Save button never falls off small displays.
+- Full package per §4 — `addon.py`, `config.py`, `presets.py`, `routing.py`, `cache.py`, `audio.py`, `player.py`, `export.py`, `_log.py`, `text/{cleanup,regex_rules,auto_marker,digit_kanji}.py`, `providers/{base,voicevox,voicevox_nemo}.py`, `gui/{settings,preset_editor}.py`.
+- **Tabbed Settings dialog** (General / Providers / Presets / Rules / Routing / Audio export). Each tab is wrapped in a `QScrollArea` and the dialog is resizable down to `420×320`; initial size clamps to ~85% of available screen so the Save button never falls off small displays.
+- **Digit → kanji conversion** (`text/digit_kanji.py`, `cfg.digits_to_kanji`, on by default). Rewrites ASCII/full-width digit runs to classical kanji before synthesis so VOICEVOX reads numbers as numbers, not digit-by-digit. Pure and idempotent, so it doesn't perturb cache keys for digit-free text; re-collapses CJK spaces afterward since a converted digit can newly neighbour one.
+- **VOICEVOX Nemo** (`providers/voicevox_nemo.py`) registered as a sibling provider — a thin `VoicevoxProvider` subclass overriding `DEFAULT_ENDPOINT` to `:50121`. Same options schema, same synthesis pipeline; picked per-preset like any other provider.
+- **Audio export** (`export.py`, §6c) — opt-in (`cfg.save_audio_enabled`, off by default) persistence of generated audio into `collection.media` + a note field, for AnkiMobile/AnkiDroid playback. Source-field text is matched to a *unique* configured field before any write, so cross-field leakage (e.g. one example-sentence's audio landing in another's audio field) can't happen. Auto-fills empty fields during normal review; manual force-backfill is reachable from the Tools menu, a configurable `ApplicationShortcut`-context `QShortcut` (`cfg.save_audio_shortcut`, default `Ctrl+Shift+O`), or a 🔊 editor-toolbar button (Browser/Add/review answer side). Every branch of both the auto-fill and manual paths logs to `user_files/log/local_tts.log`.
 - **Cleanup + regex are global** on `Config`, edited under Settings → Rules. Presets may opt-in to override either via "Override global …" checkboxes. Per-preset `regex_rules == []` is treated as inherit at use site so legacy data doesn't silently suppress globals.
 - **VOICEVOX merged-prosody pipeline** for marker-chunked text (`/accent_phrases` → set inter-chunk `pause_mora` → `/mora_data` → `/synthesis`). See §6 for why — fixes both digit parsing (`三・四 → 三四 → 三十四`) and intonation glitches at chunk joins that simple WAV concat caused.
 - **`split_marker` + `split_pause_length` + `split_digits_auto`** on `Config`. Auto-mark uses `text/auto_marker.py` with `(?<=digit)、(?=digit)` (digits = half-width + full-width + 一二三四五六七八九十百千万) → marker, so users don't need to type the marker in cards for digit-comma-digit cases. Off by default.
@@ -330,7 +364,7 @@ What's done:
 - **Opus cache** via ffmpeg subprocess; WAV fallback. macOS Homebrew probing because Anki's PATH excludes `/opt/homebrew/bin`.
 - **Playback fix:** `_on_done` explicitly calls `av_player.insert_file(audio_file_path)` then `cb()`. Anki's default `TTSProcessPlayer._on_done` does not auto-enqueue.
 - **Diagnostics:** rotating file logger at `user_files/log/local_tts.log`; throttled tooltips (once per session per error type) on provider failure.
-- **83 passing tests** under `uv run pytest`. Pure modules only; GUI / Anki-integrated code smoke-tested manually.
+- **130 passing tests** under `uv run pytest`. Pure modules only; GUI / Anki-integrated code smoke-tested manually.
 - `scripts/dev_link.py` (symlink into `addons21/`), `scripts/build_addon.py` (produces `dist/local_tts-{version}.ankiaddon`).
 
 Open follow-ups, in rough priority:

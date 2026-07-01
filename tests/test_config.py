@@ -57,6 +57,45 @@ def test_preset_override_does_not_leak_into_global():
     assert cfg.presets[0].regex_rules == [RegexRule(pattern="a", replacement="b", enabled=True)]
 
 
+def test_save_audio_field_map_roundtrip():
+    raw = {
+        "save_audio": {
+            "enabled": True,
+            "field_map": {"1707000000001": {"sentence_jp1": "sentence_jp1_audio"}},
+            "shortcut": "Ctrl+Alt+S",
+        },
+    }
+    cfg = Config.from_dict(raw)
+    assert cfg.save_audio_enabled is True
+    assert cfg.save_audio_field_map == {
+        "1707000000001": {"sentence_jp1": "sentence_jp1_audio"}
+    }
+    assert cfg.save_audio_shortcut == "Ctrl+Alt+S"
+    assert cfg.to_dict()["save_audio"] == raw["save_audio"]
+
+
+def test_save_audio_defaults():
+    cfg = Config.from_dict({})
+    assert cfg.save_audio_enabled is False
+    assert cfg.save_audio_field_map == {}
+    assert cfg.save_audio_shortcut == "Ctrl+Shift+O"
+
+
+def test_save_audio_legacy_flat_field_map_is_dropped():
+    """Pre-per-notetype configs stored field_map as source->audio directly
+    (no notetype scoping). That shape can't be attributed to a notetype
+    retroactively, so it's dropped rather than misinterpreted or crashing."""
+    raw = {
+        "save_audio": {
+            "enabled": True,
+            "field_map": {"sentence_jp1": "sentence_jp1_audio"},
+        },
+    }
+    cfg = Config.from_dict(raw)
+    assert cfg.save_audio_field_map == {}
+    assert cfg.save_audio_enabled is True
+
+
 def test_per_preset_validation_errors_still_surfaced():
     cfg = Config.from_dict({
         "presets": [
