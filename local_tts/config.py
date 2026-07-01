@@ -39,6 +39,23 @@ class Config:
     split_pause_length: float = 0.03
     split_digits_auto: bool = False
     digits_to_kanji: bool = True
+    # Opt-in export: persist synthesized audio into `collection.media` and
+    # a note field, for playback on AnkiMobile/AnkiDroid (which can't run
+    # a local engine). Off by default — the cache stays private otherwise.
+    # `save_audio_field_map` is notetype id (str) -> {source field: audio
+    # field}, scoped per notetype (like `routing.by_notetype`) so the same
+    # generic field name on two different notetypes can't cross-wire. A
+    # card's played text is also matched back to a *unique* source field
+    # within that notetype's map before any write happens, so e.g.
+    # sentence_jp2's audio can never land in sentence_jp1_audio. See
+    # `export.py`.
+    save_audio_enabled: bool = False
+    save_audio_field_map: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Qt portable key-sequence text (e.g. "Ctrl+Shift+O"). Qt swaps
+    # Ctrl<->Cmd on macOS automatically, so this reads as Cmd+Shift+O
+    # there and literal Ctrl+Shift+O on Windows/Linux. Empty disables
+    # the shortcut (menu item + editor button still work).
+    save_audio_shortcut: str = "Ctrl+Shift+O"
     # Cross-provider voice param defaults. A preset's `options` may omit
     # any of these keys to inherit the global value; explicit values on
     # the preset override. Speaker-identifying keys (`speaker_id`) are
@@ -89,6 +106,8 @@ class Config:
         cache_raw = raw.get("cache", {})
         cleanup = CleanupOptions.from_dict(raw["cleanup"]) if "cleanup" in raw else CleanupOptions()
         regex_rules = [RegexRule.from_dict(r) for r in raw.get("regex_rules", [])]
+        save_audio_raw = raw.get("save_audio", {})
+        save_audio_field_map = _parse_save_audio_field_map(save_audio_raw.get("field_map", {}))
 
         return cls(
             enabled=raw.get("enabled", True),
@@ -101,6 +120,9 @@ class Config:
             split_pause_length=float(raw.get("split_pause_length", 0.03)),
             split_digits_auto=bool(raw.get("split_digits_auto", False)),
             digits_to_kanji=bool(raw.get("digits_to_kanji", True)),
+            save_audio_enabled=bool(save_audio_raw.get("enabled", False)),
+            save_audio_field_map=save_audio_field_map,
+            save_audio_shortcut=save_audio_raw.get("shortcut", "Ctrl+Shift+O"),
             voice_defaults=dict(raw.get("voice_defaults") or {
                 "speed": 1.0, "pitch": 0.0, "intonation": 1.0, "volume": 1.0
             }),
@@ -130,6 +152,11 @@ class Config:
             "split_pause_length": self.split_pause_length,
             "split_digits_auto": self.split_digits_auto,
             "digits_to_kanji": self.digits_to_kanji,
+            "save_audio": {
+                "enabled": self.save_audio_enabled,
+                "field_map": {k: dict(v) for k, v in self.save_audio_field_map.items()},
+                "shortcut": self.save_audio_shortcut,
+            },
             "voice_defaults": dict(self.voice_defaults),
             "provider_settings": {k: dict(v) for k, v in self.provider_settings.items()},
             "cache": {"dir": str(self.cache_dir), "max_mb": self.cache_max_mb},
@@ -163,3 +190,18 @@ class Config:
 def canonical_json(obj: Any) -> str:
     """Stable JSON serialization for hashing — sorted keys, no whitespace."""
     return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _parse_save_audio_field_map(raw: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Notetype id (str) -> {source field: audio field}.
+
+    A pre-per-notetype config stored this flat (source field -> audio
+    field, no notetype scoping). That shape can't be attributed to a
+    notetype retroactively, so it's dropped rather than guessed — the
+    early adopter (there's exactly one, pre-release) just re-picks the
+    notetype once in Settings → Audio export."""
+    out: dict[str, dict[str, str]] = {}
+    for key, value in raw.items():
+        if isinstance(value, dict):
+            out[str(key)] = {str(k): str(v) for k, v in value.items()}
+    return out

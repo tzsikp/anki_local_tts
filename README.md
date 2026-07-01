@@ -198,6 +198,25 @@ Decides which preset plays when a TTS tag fires. Resolution order, first match w
 
 `Tools → Local TTS · Routes` gives a one-click submenu to switch the default / per-language / per-deck preset without opening Settings.
 
+### Audio export
+
+Off by default. The runtime cache is deliberately private — but AnkiMobile / AnkiDroid can't run a local engine at all, so the only way to get audio there is to persist a real media file into a note field and let Anki sync it. This is the sanctioned opt-in exception to the "never touches `collection.media`" rule.
+
+- **Save generated audio to note fields** — master switch for this feature.
+- **Field mapping — per note type.** Pick a note type from the dropdown, then map its `source field → audio field` in the table below. Both columns are dropdowns populated from that note type's *actual* field names — there's no free-text entry, so a misspelled field name is impossible to save in the first place. If a previously-saved mapping references a field that was since renamed or removed, that row shows "⚠ name (missing)" so you can spot and fix it immediately. Scoping by note type also means the same generic field name (`sentence_jp1`) on two unrelated note types can never cross-wire.
+- While reviewing, the just-played field's text is matched against the source fields configured *for that note's note type*; if **exactly one** matches, its audio is written to the mapped audio field — but only once, while that field is still empty. This is what keeps `sentence_jp2`'s audio from ever landing in `sentence_jp1_audio`, even with several example-sentence fields sharing `{{tts}}` tags: if two mapped fields happen to hold identical text on the same card, the match is ambiguous and nothing is written (safe by default, never guesses). A brief on-screen message confirms each auto-save as it happens, and a separate warning appears (once per note type per session) if the configured mapping references a field the note type doesn't actually have.
+- **"Local TTS: save audio for this card"** — synthesizes every mapped field on the *current* note in one press and **overwrites** its audio field, regardless of whether it was already filled. Use this to backfill a card you've already reviewed, one whose sentence was never actually played (e.g. hidden behind a "show more" toggle), or to refresh audio after changing a voice. Three ways to trigger it:
+  - **Tools menu** — "Local TTS: save audio for this card" (works while reviewing).
+  - **Keyboard shortcut** — configurable in Settings → Audio export, default `Ctrl+Shift+O`. Qt automatically swaps Ctrl↔Cmd on macOS, so this is **Cmd+Shift+O** there and literal Ctrl+Shift+O on Windows/Linux. Bound as an application-wide shortcut so it fires even while the review webview has keyboard focus. Leave the field empty to disable it.
+  - **🔊 button in the note editor toolbar** — works in the Browser, the Add dialog, and the Reviewer's answer-side editor, operating on whichever note is currently open (not just the reviewed card).
+- Saved files are transcoded to **MP3** (64 kbps, requires `ffmpeg`) rather than reused as-is from the cache. This matters because the live-playback cache's Opus files use an Ogg container, and **iOS cannot decode Opus-in-Ogg at all** — only Opus wrapped in Apple's own `.caf` container, which this addon doesn't produce — so a synced Ogg-Opus file silently fails to play on AnkiMobile. MP3 is the one format guaranteed to decode everywhere: desktop, AnkiWeb's browser `<audio>` element, AnkiDroid, and AnkiMobile. If `ffmpeg` isn't available, the source file (WAV, which already plays everywhere) is stored as-is instead.
+- **Troubleshooting:** every branch of the auto-fill and manual-save logic logs at DEBUG/INFO to `<addon-folder>/user_files/log/local_tts.log` — including *why* nothing was saved (feature disabled, no field mapping for this note type, no unique text match, misconfigured field, field already filled, etc.). Check there first if a field isn't getting filled. Remember that Anki only reloads addon code at startup, so after upgrading the addon, fully restart Anki before testing.
+- **Avoiding double playback on desktop:** once a field has a stored sound tag, wrap the live `{{tts}}` tag in a conditional so desktop doesn't play both the live-synthesized and the stored audio back to back:
+  ```
+  {{^sentence_jp1_audio}}{{tts ja_JP voices=LocalTTS:sentence_jp1}}{{/sentence_jp1_audio}}{{sentence_jp1_audio}}
+  ```
+  This plays the live tag only while `sentence_jp1_audio` is empty; once it's filled, the stored `[sound:...]` plays instead — the same audio on desktop and mobile.
+
 ---
 
 ### Cache
@@ -225,6 +244,7 @@ local_tts/
 ├── routing.py             deck > notetype > language > default
 ├── cache.py               disk cache + Opus transcode + LRU eviction
 ├── player.py              TTSProcessPlayer subclass, _on_done queue inject
+├── export.py              opt-in: match played text to a note field, save to collection.media
 ├── providers/             abstract Provider + adapters
 │   ├── base.py
 │   └── voicevox.py
@@ -244,7 +264,7 @@ Provider adapters are stateless: they receive `(text, preset, provider_settings)
 
 ```bash
 uv sync --extra dev
-uv run pytest                                 # 26 tests, fully pure
+uv run pytest                                 # 130 tests, fully pure
 uv run python scripts/dev_link.py             # symlink into Anki
 uv run python scripts/build_addon.py          # build dist/local_tts.ankiaddon
 ```
@@ -255,7 +275,7 @@ Tests cover the pure modules — cleanup pipeline, preset fingerprint stability,
 
 ## Limitations
 
-- **Desktop only.** AnkiMobile / AnkiWeb can't run local engines.
+- **Live synthesis is desktop only.** AnkiMobile / AnkiWeb can't run local engines. Enable [Audio export](#audio-export) and a card's audio will play on mobile too, but only for fields you've saved that way — mobile never synthesizes anything itself.
 - **One config per Anki profile.** Multi-profile users get one independent install each, which is fine.
 - **Anki reloads addons only at startup.** After edits, restart Anki (`pkill -x Anki && open -a Anki` if you're impatient on macOS).
 - **The replay button works** via an explicit `av_player.insert_file` in `_on_done` — Anki's default `TTSProcessPlayer` does not auto-enqueue.

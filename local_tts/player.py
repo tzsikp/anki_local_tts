@@ -15,6 +15,7 @@ than a crash mid-review.
 from __future__ import annotations
 
 from concurrent.futures import Future
+from pathlib import Path
 from typing import TYPE_CHECKING, List
 
 try:
@@ -36,6 +37,7 @@ from .text import auto_marker, cleanup, digit_kanji, regex_rules
 
 if TYPE_CHECKING:
     from .addon import LocalTTSAddon
+    from .presets import Preset
 
 VOICE_NAME = "LocalTTS"
 SUPPORTED_LANGS = ["ja_JP", "en_US", "en_GB"]
@@ -46,6 +48,7 @@ class LocalTTSPlayer(TTSProcessPlayer):
         super().__init__(taskman)
         self._addon = addon
         self._notified_errors: set[str] = set()
+        self._last_field_text: str | None = None
 
     def reset_notifications(self) -> None:
         """Clear the throttle set; called after config reload so the user
@@ -68,6 +71,7 @@ class LocalTTSPlayer(TTSProcessPlayer):
 
     def _play(self, tag: AVTag) -> None:
         self.audio_file_path = None
+        self._last_field_text = None
         assert isinstance(tag, TTSTag)
         text = tag.field_text
         log.debug("_play tag.lang=%s text=%r", getattr(tag, "lang", None), text[:80])
@@ -82,13 +86,25 @@ class LocalTTSPlayer(TTSProcessPlayer):
             return
         log.debug("resolved preset=%s provider=%s", preset.name, preset.provider)
 
+        cached = self.synthesize_to_cache(text, preset)
+        if cached is None:
+            return
+        self.audio_file_path = str(cached)
+        self._last_field_text = text
+
+    def synthesize_to_cache(self, field_text: str, preset: "Preset") -> Path | None:
+        """Run the cleanup/regex/digit/marker pipeline for `field_text`
+        under `preset`, then return the cache file — synthesizing on a
+        miss. Shared by live review playback (`_play`) and the manual
+        "save audio for this card" export path (`addon.py`), so both
+        produce byte-identical audio for the same text and preset."""
         cfg = self._addon.config
         cleanup_opts = preset.cleanup if preset.cleanup is not None else cfg.cleanup
         # Empty list is treated as "no override" — older versions saved an
         # empty list for every preset regardless of override intent, and an
         # opt-in override with zero rows is indistinguishable from inherit.
         rules = preset.regex_rules if preset.regex_rules else cfg.regex_rules
-        processed = regex_rules.apply(cleanup.clean(text, cleanup_opts), rules)
+        processed = regex_rules.apply(cleanup.clean(field_text, cleanup_opts), rules)
         if getattr(cfg, "digits_to_kanji", True):
             processed = digit_kanji.convert(processed)
             # New kanji may neighbour a space that survived the initial
@@ -100,7 +116,7 @@ class LocalTTSPlayer(TTSProcessPlayer):
             processed = auto_marker.auto_mark_digit_pauses(processed, getattr(cfg, "split_marker", ""))
         if not processed.strip():
             log.debug("text empty after cleanup, skipping")
-            return
+            return None
         log.debug("processed text=%r", processed[:80])
 
         # Marker-based chunking only affects audio when the marker is
@@ -126,7 +142,7 @@ class LocalTTSPlayer(TTSProcessPlayer):
             provider = self._addon.providers.get(preset.provider)
             if provider is None:
                 log.error("unknown provider %r in preset %r", preset.provider, preset.name)
-                return
+                return None
             provider_settings = self._addon.config.provider_settings.get(preset.provider, {})
             try:
                 data = provider.synthesize(
@@ -137,13 +153,13 @@ class LocalTTSPlayer(TTSProcessPlayer):
             except ProviderError as exc:
                 log.error("synth failed: %s", exc)
                 self._notify_once(f"{preset.provider}:{type(exc).__name__}", f"Local TTS: {exc}")
-                return
+                return None
             cached = self._addon.cache.put(key, data)
             log.info("cache miss → wrote %s (%d bytes)", cached.name, cached.stat().st_size)
         else:
             log.debug("cache hit %s", cached.name)
 
-        self.audio_file_path = str(cached)
+        return cached
 
     def _on_done(self, ret: Future, cb: OnDoneCallback) -> None:
         """Called on the main thread after `_play` finishes.
@@ -160,7 +176,77 @@ class LocalTTSPlayer(TTSProcessPlayer):
         if self.audio_file_path:
             log.debug("av_player.insert_file %s", self.audio_file_path)
             av_player.insert_file(self.audio_file_path)
+            self._maybe_auto_save_audio()
         cb()
+
+    def _maybe_auto_save_audio(self) -> None:
+        """Opt-in: on a cache-empty audio field, persist the just-played
+        audio into `collection.media` and the note, for mobile playback.
+        Runs on the main thread (we're inside `_on_done`). Best-effort —
+        any failure is logged and swallowed, never affects playback.
+
+        Every branch logs at DEBUG so a silent no-op is diagnosable from
+        `user_files/log/local_tts.log` instead of just "nothing happened"."""
+        cfg = self._addon.config
+        if not getattr(cfg, "save_audio_enabled", False):
+            log.debug("auto-save: disabled (Settings → Audio export)")
+            return
+        if not self._last_field_text or not self.audio_file_path:
+            log.debug("auto-save: nothing to save (no field text / audio path)")
+            return
+        try:
+            from aqt import mw
+            from aqt.utils import tooltip
+
+            from .export import (
+                field_map_for_notetype,
+                fill_field,
+                match_audio_field,
+                store_and_reference,
+                validate_field_map,
+            )
+
+            card = mw.reviewer.card if mw and mw.reviewer else None
+            if card is None:
+                log.debug("auto-save: no reviewer card in context")
+                return
+            note = card.note()
+            notetype = note.note_type()
+            notetype_id = notetype["id"] if notetype else None
+            notetype_name = notetype["name"] if notetype else str(notetype_id)
+            field_map = field_map_for_notetype(
+                getattr(cfg, "save_audio_field_map", {}) or {}, notetype_id)
+            if not field_map:
+                log.debug("auto-save: no field mapping configured for notetype %r", notetype_name)
+                return
+            note_fields = {name: note[name] for name in note.keys()}
+            problems = validate_field_map(field_map, note_fields.keys())
+            if problems:
+                self._notify_once(
+                    f"save_audio_fields:{notetype_id}",
+                    f"Local TTS: audio-export mapping for \"{notetype_name}\" has a "
+                    f"misconfigured field — {'; '.join(problems)}. "
+                    "Check Settings → Audio export.",
+                )
+                log.warning("auto-save: field-map problems for notetype %r: %s",
+                            notetype_name, problems)
+                return
+            audio_field = match_audio_field(note_fields, self._last_field_text, field_map)
+            if audio_field is None:
+                log.debug("auto-save: no unique field-map match for text=%r "
+                          "(note fields=%s, map=%s)",
+                          self._last_field_text[:60], sorted(note_fields), field_map)
+                return
+            sound_tag = store_and_reference(
+                mw.col, Path(self.audio_file_path), self._addon.cache.ffmpeg)
+            if fill_field(note, audio_field, sound_tag, overwrite=False):
+                mw.col.update_note(note)
+                log.info("auto-saved audio to field %r", audio_field)
+                tooltip(f"Local TTS: saved audio to \"{audio_field}\"", period=2000)
+            else:
+                log.debug("auto-save: field %r already has content, not overwriting", audio_field)
+        except Exception as exc:
+            log.error("auto-save audio failed: %s", exc)
 
     def stop(self) -> None:
         pass

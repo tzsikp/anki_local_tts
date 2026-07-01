@@ -110,6 +110,9 @@ Decides which preset plays when a TTS tag fires. First match wins:
 
 A quick switcher at **Tools → Local TTS · Routes** lets you change the default / per-language / per-deck preset without opening Settings.
 
+**Audio export** (off by default)
+Persists generated audio into a note field so it plays on AnkiMobile / AnkiDroid, which can't run a local engine — the one sanctioned exception to "never touches `collection.media`". Exported audio is transcoded to MP3 (needs `ffmpeg`) rather than reused from the cache as-is, because iOS cannot decode the cache's Opus-in-Ogg files at all — MP3 is guaranteed to play on every Anki client. Configure a *source field → audio field* mapping; while reviewing, a played field's text is matched against exactly one source field before anything is written, so e.g. a second example-sentence field's audio can never land in the first one's audio field. Auto-fill only writes to an empty audio field, so existing edits are never clobbered. **"Save audio for this card"** synthesizes every mapped field on the current note and overwrites, for backfilling cards already reviewed — trigger it from the Tools menu, a configurable shortcut (default `Ctrl+Shift+O`, i.e. Cmd+Shift+O on macOS; bound application-wide so it works during review), or a 🔊 button in the note editor toolbar (Browser / Add / review answer side). To avoid double playback on desktop, wrap the live tag in a conditional: `{{^Field_audio}}{{tts ja_JP voices=LocalTTS:Field}}{{/Field_audio}}{{Field_audio}}`. Every step logs to `user_files/log/local_tts.log` for troubleshooting.
+
 ## Current state
 **Only VOICEVOX is wired up so far.** The architecture is provider-agnostic (Piper / Style-Bert-VITS2 / generic HTTP designed to slot in), but nothing else is implemented yet. Heavily vibe-coded.
 
