@@ -60,13 +60,13 @@ def test_preset_override_does_not_leak_into_global():
 def test_save_audio_field_map_roundtrip():
     raw = {
         "save_audio": {
-            "enabled": True,
+            "auto_save": True,
             "field_map": {"1707000000001": {"sentence_jp1": "sentence_jp1_audio"}},
             "shortcut": "Ctrl+Alt+S",
         },
     }
     cfg = Config.from_dict(raw)
-    assert cfg.save_audio_enabled is True
+    assert cfg.auto_save_audio is True
     assert cfg.save_audio_field_map == {
         "1707000000001": {"sentence_jp1": "sentence_jp1_audio"}
     }
@@ -76,9 +76,14 @@ def test_save_audio_field_map_roundtrip():
 
 def test_save_audio_defaults():
     cfg = Config.from_dict({})
-    assert cfg.save_audio_enabled is False
+    assert cfg.auto_save_audio is False
     assert cfg.save_audio_field_map == {}
     assert cfg.save_audio_shortcut == "Ctrl+Shift+O"
+
+
+def test_save_audio_legacy_enabled_key_maps_to_auto_save():
+    cfg = Config.from_dict({"save_audio": {"enabled": True}})
+    assert cfg.auto_save_audio is True
 
 
 def test_save_audio_legacy_flat_field_map_is_dropped():
@@ -87,13 +92,13 @@ def test_save_audio_legacy_flat_field_map_is_dropped():
     retroactively, so it's dropped rather than misinterpreted or crashing."""
     raw = {
         "save_audio": {
-            "enabled": True,
+            "auto_save": True,
             "field_map": {"sentence_jp1": "sentence_jp1_audio"},
         },
     }
     cfg = Config.from_dict(raw)
     assert cfg.save_audio_field_map == {}
-    assert cfg.save_audio_enabled is True
+    assert cfg.auto_save_audio is True
 
 
 def test_per_preset_validation_errors_still_surfaced():

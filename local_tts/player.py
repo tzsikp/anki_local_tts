@@ -188,7 +188,7 @@ class LocalTTSPlayer(TTSProcessPlayer):
         Every branch logs at DEBUG so a silent no-op is diagnosable from
         `user_files/log/local_tts.log` instead of just "nothing happened"."""
         cfg = self._addon.config
-        if not getattr(cfg, "save_audio_enabled", False):
+        if not getattr(cfg, "auto_save_audio", False):
             log.debug("auto-save: disabled (Settings → Audio export)")
             return
         if not self._last_field_text or not self.audio_file_path:

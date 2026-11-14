@@ -409,14 +409,16 @@ class SettingsDialog(QDialog):
 
         outer.addWidget(_section_label(
             "Optional: persist synthesized audio into a note field so it plays on "
-            "AnkiMobile / AnkiDroid, which can't run a local TTS engine. Off by "
-            "default — the runtime cache under user_files/cache/ never touches "
-            "collection.media unless this is enabled."
+            "AnkiMobile / AnkiDroid, which can't run a local TTS engine. Configure "
+            "a field mapping below, then either trigger a save explicitly (Tools "
+            "menu, the shortcut below, or the 🔊 editor button — always available "
+            "once a mapping exists, no toggle needed) or enable automatic saving "
+            "while reviewing."
         ))
 
-        self._save_audio_enabled = QCheckBox("Save generated audio to note fields")
-        self._save_audio_enabled.setChecked(getattr(self._cfg, "save_audio_enabled", False))
-        outer.addWidget(self._save_audio_enabled)
+        self._auto_save_audio = QCheckBox("Automatically save audio while reviewing (into empty mapped fields)")
+        self._auto_save_audio.setChecked(getattr(self._cfg, "auto_save_audio", False))
+        outer.addWidget(self._auto_save_audio)
 
         shortcut_row = QHBoxLayout()
         shortcut_row.addWidget(QLabel("Keyboard shortcut (save current card):"))
@@ -456,20 +458,22 @@ class SettingsDialog(QDialog):
             "offer field names that actually exist on the selected note type — a "
             "row showing “⚠ … (missing)” means the field was renamed or removed "
             "since this was configured; fix or remove that row.\n\n"
-            "While reviewing, a played field's text is matched against the source "
-            "fields configured for that note. If exactly one matches, its audio is "
-            "saved into the mapped audio field — but only while that field is "
-            "still empty, so e.g. sentence_jp2's audio can never overwrite "
-            "sentence_jp1_audio, and existing manual edits are never clobbered. A "
-            "brief on-screen message confirms each auto-save.\n\n"
+            "With “Automatically save audio while reviewing” checked above, a "
+            "played field's text is matched against the source fields configured "
+            "for that note. If exactly one matches, its audio is saved into the "
+            "mapped audio field — but only while that field is still empty, so "
+            "e.g. sentence_jp2's audio can never overwrite sentence_jp1_audio, "
+            "and existing manual edits are never clobbered. A brief on-screen "
+            "message confirms each auto-save.\n\n"
             "“Local TTS: save audio for this card” (Tools menu, the shortcut "
-            "above, or the 🔊 editor-toolbar button) synthesizes every mapped "
-            "field on the current note in one press and overwrites its audio "
-            "field — use it to backfill a card you've already reviewed or one "
-            "that's only partially played (e.g. hidden \"more sentences\").\n\n"
-            "Saved files reuse the cache's own format (Opus if ffmpeg is set up, "
-            "otherwise WAV); AnkiDroid plays both, AnkiMobile's Opus support can "
-            "vary by version.\n\n"
+            "above, or the 🔊 editor-toolbar button) works regardless of that "
+            "checkbox — it synthesizes every mapped field on the current note in "
+            "one press and overwrites its audio field, for backfilling a card "
+            "you've already reviewed or one that's only partially played (e.g. "
+            "hidden \"more sentences\").\n\n"
+            "Saved files are transcoded to MP3 (needs ffmpeg) regardless of the "
+            "live-playback cache's own format, since iOS cannot decode the "
+            "cache's Opus-in-Ogg files at all; MP3 plays on every Anki client.\n\n"
             "To avoid double playback on desktop once a field is filled, wrap the "
             "live tag in a conditional so it only fires while the audio field is "
             "empty:\n"
@@ -492,8 +496,8 @@ class SettingsDialog(QDialog):
                 out[notetype_id] = []
         return out
 
-    def _collect_save_audio_enabled(self) -> bool:
-        return bool(self._save_audio_enabled.isChecked())
+    def _collect_auto_save_audio(self) -> bool:
+        return bool(self._auto_save_audio.isChecked())
 
     # ---------------- Combo helpers ----------------
 
@@ -525,7 +529,7 @@ class SettingsDialog(QDialog):
         self._cfg.routing.by_deck = self._routing_deck.to_dict()
         self._cfg.routing.by_notetype = self._routing_notetype.to_dict()
         self._cfg.routing.by_language = self._routing_lang.to_dict()
-        self._cfg.save_audio_enabled = self._collect_save_audio_enabled()
+        self._cfg.auto_save_audio = self._collect_auto_save_audio()
         self._cfg.save_audio_field_map = self._audio_field_map.to_dict()
         self._cfg.save_audio_shortcut = self._save_audio_shortcut.text().strip()
 
