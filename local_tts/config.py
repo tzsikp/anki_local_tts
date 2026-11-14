@@ -41,15 +41,22 @@ class Config:
     digits_to_kanji: bool = True
     # Opt-in export: persist synthesized audio into `collection.media` and
     # a note field, for playback on AnkiMobile/AnkiDroid (which can't run
-    # a local engine). Off by default — the cache stays private otherwise.
-    # `save_audio_field_map` is notetype id (str) -> {source field: audio
-    # field}, scoped per notetype (like `routing.by_notetype`) so the same
-    # generic field name on two different notetypes can't cross-wire. A
-    # card's played text is also matched back to a *unique* source field
-    # within that notetype's map before any write happens, so e.g.
-    # sentence_jp2's audio can never land in sentence_jp1_audio. See
-    # `export.py`.
-    save_audio_enabled: bool = False
+    # a local engine). `save_audio_field_map` is notetype id (str) ->
+    # {source field: audio field}, scoped per notetype (like
+    # `routing.by_notetype`) so the same generic field name on two
+    # different notetypes can't cross-wire. A card's played text is also
+    # matched back to a *unique* source field within that notetype's map
+    # before any write happens, so e.g. sentence_jp2's audio can never
+    # land in sentence_jp1_audio. See `export.py`.
+    #
+    # `auto_save_audio` gates ONLY the automatic save-on-play during
+    # review (player._maybe_auto_save_audio) — off by default, since it
+    # synthesizes+writes on every card that has a mapped field, whether
+    # you wanted mobile audio for it or not. The manual paths (Tools
+    # menu, the configurable shortcut, and the editor's 🔊 button) are
+    # deliberately NOT gated by this: they're explicit, one-shot actions,
+    # so they just need a field mapping to exist for the note's notetype.
+    auto_save_audio: bool = False
     save_audio_field_map: dict[str, dict[str, str]] = field(default_factory=dict)
     # Qt portable key-sequence text (e.g. "Ctrl+Shift+O"). Qt swaps
     # Ctrl<->Cmd on macOS automatically, so this reads as Cmd+Shift+O
@@ -120,7 +127,9 @@ class Config:
             split_pause_length=float(raw.get("split_pause_length", 0.03)),
             split_digits_auto=bool(raw.get("split_digits_auto", False)),
             digits_to_kanji=bool(raw.get("digits_to_kanji", True)),
-            save_audio_enabled=bool(save_audio_raw.get("enabled", False)),
+            auto_save_audio=bool(
+                save_audio_raw.get("auto_save", save_audio_raw.get("enabled", False))
+            ),
             save_audio_field_map=save_audio_field_map,
             save_audio_shortcut=save_audio_raw.get("shortcut", "Ctrl+Shift+O"),
             voice_defaults=dict(raw.get("voice_defaults") or {
@@ -153,7 +162,7 @@ class Config:
             "split_digits_auto": self.split_digits_auto,
             "digits_to_kanji": self.digits_to_kanji,
             "save_audio": {
-                "enabled": self.save_audio_enabled,
+                "auto_save": self.auto_save_audio,
                 "field_map": {k: dict(v) for k, v in self.save_audio_field_map.items()},
                 "shortcut": self.save_audio_shortcut,
             },
