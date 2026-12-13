@@ -344,7 +344,7 @@ GitHub remote: `tzsikp/anki_local_tts` (over SSH alias `github.tzsikp`).
 3. Commit, push.
 4. `git tag -a vX.Y.Z -m "..."` and `git push origin vX.Y.Z`.
 5. Wait for the Release workflow to attach the `.ankiaddon` to the release page.
-6. **AnkiWeb is manual.** No API. Download the artifact from the GitHub release, log in to ankiweb.net, go to "Upload new version" on the existing listing (or `/shared/upload` for first publish), paste the contents of `ANKIWEB.md`'s description block, attach the file, submit. AnkiWeb assigns an immutable numeric ID on first upload; future uploads update the same listing.
+6. **AnkiWeb is manual.** No API. Download the artifact from the GitHub release, log in to ankiweb.net, open **`https://ankiweb.net/shared/upload?id=1279936795`** (the listing page shows no edit button even when logged in; this direct link is the way in; `/shared/upload` without `id` is for a first publish), paste the contents of `ANKIWEB.md`'s description block, attach the file, submit. AnkiWeb assigns an immutable numeric ID on first upload; future uploads update the same listing.
 
 ### Versioning convention
 
