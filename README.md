@@ -109,6 +109,24 @@ Produces `dist/local_tts.ankiaddon` — double-click to install in Anki.
 
 A quick switcher is available at **Tools → Local TTS · Routes** for changing the default / per-language / per-deck preset without opening Settings.
 
+### Fastest start: Gemini free tier (no local engine)
+
+Anyone with a Google account can try the add-on in a few minutes without installing VOICEVOX. This is an optional cloud path; see the privacy note below.
+
+1. **Get an API key.** Open [aistudio.google.com/apikey](https://aistudio.google.com/apikey), sign in with your Google account, accept the terms, and click **Create API key** (a new account gets a default project and key automatically). Copy the key.
+2. **Install the addon** (above) and restart Anki.
+3. **Tools → Local TTS settings… → Providers → Gemini TTS:** paste the key. (Alternatively leave it blank and set the `GEMINI_API_KEY` environment variable before launching Anki.)
+4. **Presets → New →** provider *Gemini TTS (cloud)* → *Pick voice from server…* → choose a voice, press *Play* to hear it → Save.
+5. **General → Default preset** (or **Routing → By language**) → that preset.
+6. Add `{{tts en_US voices=LocalTTS:Front}}` (or `ja_JP`) to your card template and review a card.
+
+Free tier: what to know
+- The Gemini 3.8 TTS models are listed as free of charge on Google's free tier, but **the daily quota is small**: we measured **10 requests per day for `gemini-3.8-flash-tts`** (Google's error message: "limit: 10 requests per day on Free Tier"), counted per model. Treat the free tier as a trial, not a daily driver: audio is cached, so each *new* sentence costs one request and replays are free. When you run out, the error tooltip shows Google's message and when it resets; switch the preset's *model* to `gemini-3.8-flash-lite-tts` (it has its own quota; we haven't measured its limit) or enable billing in AI Studio to lift the limit.
+- **Privacy.** Card text is sent to Google. On the free tier Google may use submitted content to improve its products and human reviewers may read it; paid usage is excluded. Enable billing in AI Studio if that matters for your cards. See Google's [Gemini API terms](https://ai.google.dev/gemini-api/terms).
+- **Availability.** The free tier is limited to supported regions, and Google's terms restrict unpaid use for users in the EEA, Switzerland and the UK. Check the terms for your location.
+- The key is stored in plain text in this add-on's local config (not synced). If it leaks, delete it on the API keys page and create a new one.
+- Gemini picks the language itself, so one preset can speak both English and Japanese. For Japanese study material, compare it with VOICEVOX on your own sentences before committing.
+
 ---
 
 ## Settings guide
@@ -130,7 +148,7 @@ Provider-level settings, **shared across every preset** that uses that provider.
 - **VOICEVOX → endpoint** — `http://localhost:50021` by default. Change if you run VOICEVOX on a different host/port (e.g. `http://macmini.local:50021` for a LAN server).
 - **VOICEVOX Nemo → endpoint** — `http://localhost:50121` by default. [Nemo](https://github.com/VOICEVOX/voicevox_nemo_engine) is a sibling engine from the VOICEVOX team with character-less, neutral-sounding voices aimed at business / educational TTS. Same HTTP API as regular VOICEVOX, ships as its own binary on a separate port. Boot both engines if you want to mix regular character voices with Nemo's neutral voices in the same collection — routing handles the dispatch.
 
-- **Gemini TTS (cloud, optional) → API key / endpoint / timeout** — for languages local engines don't cover well, e.g. English cards. Paste a [Gemini API key](https://aistudio.google.com/) (shown masked) or leave it blank and set `GEMINI_API_KEY` in the environment Anki starts in. **Card text is sent to Google** and usage is billed per token (a free tier exists). The key is stored in plain text in this add-on's local config (not synced). Per-preset options: *model*, *voice* (30 prebuilt voices, listed in the voice picker) and *style* (a free-text delivery prompt such as "speak slowly and clearly"; Gemini has no speed slider). The model detects the language itself, so one preset can serve English and Japanese; send English decks to it with *Routing → By language → en*.
+- **Gemini TTS (cloud, optional) → API key / endpoint / timeout** — for languages local engines don't cover well, e.g. English cards. Paste a [Gemini API key](https://aistudio.google.com/) (shown masked) or leave it blank and set `GEMINI_API_KEY` in the environment Anki starts in. **Card text is sent to Google** and usage is billed per token (a free tier exists). The key is stored in plain text in this add-on's local config (not synced). Per-preset options: *model*, *voice* (the picker loads Google's live voice catalog (about 2,000 voices across many languages, each with gender, pitch, accent and persona); type in the filter box, for example `ja-JP` or `tutor`, to narrow it. Offline or without a key it falls back to the 30 documented voices) and *style* (a free-text delivery prompt such as "speak slowly and clearly"; Gemini has no speed slider). The model detects the language itself, so one preset can serve English and Japanese; send English decks to it with *Routing → By language → en*.
 
 ### Presets
 

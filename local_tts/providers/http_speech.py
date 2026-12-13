@@ -78,6 +78,16 @@ class HttpSpeechProvider:
                 f"Settings > Providers{hint}")
         return key
 
+    @staticmethod
+    def _server_message(response: Any) -> str:
+        """Provider's own explanation (e.g. the quota and when it resets),
+        which is far more useful than a bare 429."""
+        try:
+            msg = str(response.json()["error"]["message"]).strip().replace("\n", " ")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return ""
+        return f": {msg[:200]}" if msg else ""
+
     def _raise_for_status(self, response: Any) -> None:
         code = response.status_code
         if code < 400:
@@ -85,9 +95,32 @@ class HttpSpeechProvider:
         if code in (401, 403):
             raise ProviderError(f"{self.display_name}: API key rejected (HTTP {code})")
         if code == 429:
-            raise ProviderError(f"{self.display_name}: rate limit or quota exceeded (HTTP 429)")
+            raise ProviderError(
+                f"{self.display_name}: rate limit or quota exceeded (HTTP 429)"
+                + self._server_message(response))
         body = (getattr(response, "text", "") or "").strip().replace("\n", " ")[:160]
         raise ProviderError(f"{self.display_name}: HTTP {code} {body}".rstrip())
+
+    def _get_json(self, path: str, settings: dict[str, Any], params: dict[str, Any] | None = None) -> Any:
+        import requests
+
+        key = self._require_key(settings)
+        try:
+            r = requests.get(
+                self._endpoint(settings) + path,
+                params=params,
+                headers=self.auth_headers(key),
+                timeout=min(self._timeout(settings), 15),
+            )
+        except requests.RequestException as exc:
+            raise ProviderError(
+                f"{self.display_name}: cannot reach "
+                f"{self._endpoint(settings)} ({type(exc).__name__})") from None
+        self._raise_for_status(r)
+        try:
+            return r.json()
+        except ValueError:
+            raise ProviderError(f"{self.display_name}: invalid JSON in response") from None
 
     def synthesize(
         self,
