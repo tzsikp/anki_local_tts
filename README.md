@@ -1,8 +1,8 @@
 # Local TTS for Anki
 
-An Anki add-on that synthesizes audio **at review time** through **local AI TTS engines** — no pre-generated media files, no cloud. Built for Japanese decks first; language-agnostic underneath.
+An Anki add-on that synthesizes audio **at review time** through **local AI TTS engines** — no pre-generated media files. Cloud voices are an optional, opt-in extra (see [Providers](#providers)); nothing leaves your machine unless you configure one. Built for Japanese decks first; language-agnostic underneath.
 
-> ⚠️ **Current state: one provider, Japanese-focused.** Only [VOICEVOX](https://voicevox.hiroshiba.jp/) is wired up so far. The architecture is provider-agnostic (Piper / Style-Bert-VITS2 / generic HTTP are designed to slot in as new files under `providers/`), but nothing else is implemented yet.
+> ⚠️ **Current state: Japanese-focused.** [VOICEVOX](https://voicevox.hiroshiba.jp/) (and VOICEVOX Nemo) are the local engines, plus an optional cloud adapter (Gemini TTS) for English. The architecture is provider-agnostic (Piper / Style-Bert-VITS2 / generic HTTP are designed to slot in as new files under `providers/`), and cloud engines are one small subclass of `providers/http_speech.py`.
 >
 > Heavily vibe-coded. Blame Claude if something's not awesome.
 >
@@ -130,6 +130,8 @@ Provider-level settings, **shared across every preset** that uses that provider.
 - **VOICEVOX → endpoint** — `http://localhost:50021` by default. Change if you run VOICEVOX on a different host/port (e.g. `http://macmini.local:50021` for a LAN server).
 - **VOICEVOX Nemo → endpoint** — `http://localhost:50121` by default. [Nemo](https://github.com/VOICEVOX/voicevox_nemo_engine) is a sibling engine from the VOICEVOX team with character-less, neutral-sounding voices aimed at business / educational TTS. Same HTTP API as regular VOICEVOX, ships as its own binary on a separate port. Boot both engines if you want to mix regular character voices with Nemo's neutral voices in the same collection — routing handles the dispatch.
 
+- **Gemini TTS (cloud, optional) → API key / endpoint / timeout** — for languages local engines don't cover well, e.g. English cards. Paste a [Gemini API key](https://aistudio.google.com/) (shown masked) or leave it blank and set `GEMINI_API_KEY` in the environment Anki starts in. **Card text is sent to Google** and usage is billed per token (a free tier exists). The key is stored in plain text in this add-on's local config (not synced). Per-preset options: *model*, *voice* (30 prebuilt voices, listed in the voice picker) and *style* (a free-text delivery prompt such as "speak slowly and clearly"; Gemini has no speed slider). The model detects the language itself, so one preset can serve English and Japanese; send English decks to it with *Routing → By language → en*.
+
 ### Presets
 
 A preset is a voice configuration — provider + voice ID + per-voice options (speed, pitch, …). Add, edit, duplicate, or delete presets here. Each preset has:
@@ -157,7 +159,7 @@ Always-on cleanup (not configurable): HTML strip, Anki cloze braces (`{{c1::X}}`
 
 #### Numbers
 
-- **Read numbers as words** (on by default) — rewrites every run of ASCII or full-width digits to its classical kanji form before synthesis (`1990` → `千九百九十`, `7月` → `七月`, `100円` → `百円`). Without this, VOICEVOX reads bare digits one at a time ("nana tsuki" instead of "shichi-gatsu"). Off → digits are sent through verbatim.
+- **Read numbers as words** (on by default) — rewrites every run of ASCII or full-width digits to its classical kanji form before synthesis (`1990` → `千九百九十`, `7月` → `七月`, `100円` → `百円`). Without this, VOICEVOX reads bare digits one at a time ("nana tsuki" instead of "shichi-gatsu"). Off → digits are sent through verbatim. Applies only to tags in Japanese (`ja_JP`); an `en_US` tag keeps its digits so English reads "1990" normally.
 
 #### Regex rules
 

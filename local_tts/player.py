@@ -86,13 +86,14 @@ class LocalTTSPlayer(TTSProcessPlayer):
             return
         log.debug("resolved preset=%s provider=%s", preset.name, preset.provider)
 
-        cached = self.synthesize_to_cache(text, preset)
+        cached = self.synthesize_to_cache(text, preset, getattr(tag, "lang", None))
         if cached is None:
             return
         self.audio_file_path = str(cached)
         self._last_field_text = text
 
-    def synthesize_to_cache(self, field_text: str, preset: "Preset") -> Path | None:
+    def synthesize_to_cache(self, field_text: str, preset: "Preset",
+                            lang: str | None = None) -> Path | None:
         """Run the cleanup/regex/digit/marker pipeline for `field_text`
         under `preset`, then return the cache file — synthesizing on a
         miss. Shared by live review playback (`_play`) and the manual
@@ -105,7 +106,7 @@ class LocalTTSPlayer(TTSProcessPlayer):
         # opt-in override with zero rows is indistinguishable from inherit.
         rules = preset.regex_rules if preset.regex_rules else cfg.regex_rules
         processed = regex_rules.apply(cleanup.clean(field_text, cleanup_opts), rules)
-        if getattr(cfg, "digits_to_kanji", True):
+        if getattr(cfg, "digits_to_kanji", True) and digit_kanji.applies_to_lang(lang):
             processed = digit_kanji.convert(processed)
             # New kanji may neighbour a space that survived the initial
             # cleanup pass (e.g. `7 月` → `七 月`); re-collapse so the

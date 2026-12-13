@@ -282,6 +282,8 @@ class PresetEditorDialog(QDialog):
             w.setChecked(bool(value if value is not None else spec.get("default", False)))
             return w
         le = QLineEdit(str(value if value is not None else spec.get("default", "")))
+        if spec.get("secret"):
+            le.setEchoMode(QLineEdit.EchoMode.Password)
         return le
 
     # ---- regex rules ----
