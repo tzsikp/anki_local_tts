@@ -581,6 +581,8 @@ def _make_schema_widget(spec: dict, value) -> QWidget:
         return w
     le = QLineEdit(str(value if value is not None else spec.get("default", "")))
     le.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    if spec.get("secret"):
+        le.setEchoMode(QLineEdit.EchoMode.Password)
     return le
 
 

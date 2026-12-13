@@ -7,6 +7,7 @@ from __future__ import annotations
 from .base import Provider, ProviderError
 from .voicevox import VoicevoxProvider
 from .voicevox_nemo import VoicevoxNemoProvider
+from .gemini_tts import GeminiTTSProvider
 
 
 class ProviderRegistry:
@@ -30,10 +31,11 @@ class ProviderRegistry:
         reg = cls()
         reg.register(VoicevoxProvider())
         reg.register(VoicevoxNemoProvider())
+        reg.register(GeminiTTSProvider())
         return reg
 
 
 __all__ = [
     "Provider", "ProviderError", "ProviderRegistry",
-    "VoicevoxProvider", "VoicevoxNemoProvider",
+    "VoicevoxProvider", "VoicevoxNemoProvider", "GeminiTTSProvider",
 ]

@@ -70,3 +70,10 @@ def convert(text: str) -> str:
             return m.group(0)
 
     return _DIGIT_RUN.sub(_repl, text)
+
+
+def applies_to_lang(lang: str | None) -> bool:
+    """Kanji numerals only make sense for Japanese text. `None` (no tag
+    language known, e.g. a manual export without a parsable tag) keeps the
+    historical always-convert behaviour."""
+    return lang is None or lang.lower().replace("-", "_").split("_", 1)[0] == "ja"

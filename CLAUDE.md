@@ -21,7 +21,7 @@ If you find yourself copy-pasting from `awesometts/`, stop and re-derive the sma
 
 ## 2. Non-negotiable design rules
 
-1. **Local AI providers only** for the MVP. VOICEVOX first. Piper, Style-Bert-VITS2, Coqui, and other self-hosted/HTTP-local engines after. Cloud providers are explicitly out of scope — the whole reason this exists is that cloud TTS handles Japanese poorly.
+1. **Local-first.** VOICEVOX first; Piper, Style-Bert-VITS2, Coqui and other self-hosted engines after. **Cloud providers are allowed only as opt-in adapters** (Gemini TTS is the first), for languages local engines don't cover well (English). They are never the default, must subclass `providers/http_speech.py:HttpSpeechProvider`, and keep their API key in `provider_settings` (never on a preset, never logged). Cloud TTS handling Japanese poorly is still the thesis for Japanese decks. Provider churn is real (OpenAI's speech models are retired 2027-01-06), so keep each cloud adapter one small file.
 2. **No pre-generated media.** Audio lives in a runtime cache keyed by `(preset config + processed text)`. The cache is disposable; it must never write into the Anki `collection.media` folder. **One sanctioned exception:** the Audio export feature (`export.py`) persists cache files into `collection.media` and a note field, because AnkiMobile/AnkiDroid cannot run a local engine at all and this is the only way to get audio there. It only acts on notetypes with a configured field mapping (empty by default, so nothing happens until the user sets one up); `cfg.auto_save_audio` (off by default) additionally gates automatic saving during review, while the manual paths (Tools menu, shortcut, editor button) are always available once a mapping exists.
 3. **Presets are the unit of configuration.** Provider, voice, speed, regex rules all live on a named preset. Card templates do **not** name presets — a central routing table (per-deck → per-notetype → per-language → default) decides which preset plays. See §3.
 4. **No provider-specific code outside `providers/`.** VOICEVOX is the first adapter, not the architecture. The rest of the addon must talk to providers exclusively through the abstract `Provider` interface (§6). If you find yourself importing `voicevox` from `player.py`, `cache.py`, `presets.py`, or the GUI, you've leaked the abstraction. Swapping to Piper or Style-Bert-VITS2 later must be: add a file under `providers/`, register it, done.
@@ -106,6 +106,8 @@ local_tts/
     auto_marker.py       # digit-、-digit → marker (toggle-driven)
   providers/
     base.py              # Provider protocol (incl. split_marker/split_pause_length kwargs)
+    http_speech.py       # base class for "POST text, get audio" HTTP engines (key, errors, health)
+    gemini_tts.py        # opt-in cloud adapter (Gemini TTS, Interactions API)
     voicevox.py
     piper.py             # later
     generic_http.py      # later
@@ -143,7 +145,9 @@ Keep modules small and pure where possible. Everything under `text/` plus `audio
     "by_language": { "ja": "Japanese VOICEVOX Tsumugi", "en": "English Piper" }
   },
   "provider_settings": {
-    "voicevox": { "endpoint": "http://localhost:50021" }
+    "voicevox": { "endpoint": "http://localhost:50021" },
+    // Secrets live here, not on presets. api_key falls back to $GEMINI_API_KEY.
+    "gemini": { "endpoint": "https://generativelanguage.googleapis.com/v1beta", "api_key": "", "timeout": 30 }
   },
   // Global cleanup pipeline flags — applied to every preset that doesn't
   // override. Always-on steps (HTML, cloze, whitespace) are not in here.
@@ -159,7 +163,8 @@ Keep modules small and pure where possible. Everything under `text/` plus `audio
   "split_pause_length": 0.03,
   "split_digits_auto": false,
   // Digit runs → classical kanji before synthesis (1990 → 千九百九十).
-  // See text/digit_kanji.py.
+  // See text/digit_kanji.py. Applied only to tags whose language is ja
+  // (or unknown); en_US etc. keep digits as written.
   "digits_to_kanji": true,
   // Opt-in export into collection.media — the sanctioned exception to
   // rule #2 in §2. Off by default. See §6c.
