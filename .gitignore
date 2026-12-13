@@ -25,6 +25,10 @@ coverage.xml
 .DS_Store
 *.swp
 
+# Local secrets (API keys for manual provider testing)
+.env
+.env.*
+
 # Claude Code personal allowlist
 .claude/settings.local.json
 
