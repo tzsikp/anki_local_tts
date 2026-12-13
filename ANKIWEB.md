@@ -73,6 +73,8 @@ Cloud TTS handles Japanese poorly, and the good engines (ElevenLabs, OpenAI, Azu
 4. In your card template, add `{{tts ja_JP voices=LocalTTS:Expression}}` (replace `Expression` with the actual field name holding Japanese text).
 5. Review a card — cache miss ~1–2s, cache hit instant.
 
+**No local engine? Try the Gemini free tier instead:** get a key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (Google account, *Create API key*), paste it under Tools → Local TTS settings → Providers → Gemini TTS, make a preset with provider *Gemini TTS (cloud)* (pick a voice and press Play to hear it), and set it as the default preset or route a language to it. Notes: the 3.8 TTS models are free of charge but the daily quota is small (measured: 10 requests/day for `gemini-3.8-flash-tts`, per model; cached audio replays cost nothing; switch the preset model to `gemini-3.8-flash-lite-tts` or enable billing for more) — treat it as a trial; **card text is sent to Google, and on the free tier it may be used to improve their products and read by reviewers** (paid usage is excluded); free-tier availability depends on region — see Google's [Gemini API terms](https://ai.google.dev/gemini-api/terms); the key is stored unencrypted in the local add-on config.
+
 ## Settings guide
 
 All settings live under **Tools → Local TTS settings…**. Save applies on next playback — no restart.
@@ -87,7 +89,7 @@ All settings live under **Tools → Local TTS settings…**. Save applies on nex
 **Providers**
 - *VOICEVOX* endpoint (default `http://localhost:50021`) — shared across every preset that uses regular VOICEVOX. Change once when you move the server.
 - *VOICEVOX Nemo* endpoint (default `http://localhost:50121`) — the [Nemo engine](https://github.com/VOICEVOX/voicevox_nemo_engine) is a sibling project with character-less, neutral voices aimed at business / educational TTS. Same HTTP API, runs as its own binary on a different port. Boot both engines if you want regular voices on some cards and Nemo voices on others; routing decides which preset plays where.
-- *Gemini TTS (cloud, optional)* — API key (masked; or set `GEMINI_API_KEY`), endpoint, timeout. For English cards. **Card text is sent to Google**, billed per token (free tier available); the key is stored in plain text in the local add-on config. Preset options: model, voice (30 prebuilt), and a free-text *style* prompt (there is no speed setting). Language is auto-detected; route English decks with *Routing → By language → en*.
+- *Gemini TTS (cloud, optional)* — API key (masked; or set `GEMINI_API_KEY`), endpoint, timeout. For English cards. **Card text is sent to Google**, billed per token (free tier available); the key is stored in plain text in the local add-on config. Preset options: model, voice (the picker loads Google's live catalog of ~2,000 voices with gender / pitch / persona and a filter box, e.g. `ja-JP`; falls back to 30 documented voices offline), and a free-text *style* prompt (there is no speed setting). Language is auto-detected; route English decks with *Routing → By language → en*.
 
 **Presets**
 A preset is provider + voice ID + per-voice options.

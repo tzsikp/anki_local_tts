@@ -473,6 +473,11 @@ class VoicePickerDialog(QDialog):
         layout.addWidget(hint)
 
         from aqt.qt import QListWidget, QListWidgetItem, QSizePolicy
+        self._filter = QLineEdit()
+        self._filter.setPlaceholderText("Filter voices (e.g. ja-JP, tutor, female)…")
+        self._filter.setClearButtonEnabled(True)
+        self._filter.textChanged.connect(self._apply_filter)
+        layout.addWidget(self._filter)
         self._list = QListWidget()
         self._list.itemDoubleClicked.connect(lambda _: self._accept_selected())
         layout.addWidget(self._list, 1)
@@ -534,9 +539,18 @@ class VoicePickerDialog(QDialog):
         for v in voices:
             item = QListWidgetItem(v.label)
             item.setData(Qt.ItemDataRole.UserRole, v)
+            if v.description:
+                item.setToolTip(v.description)
             self._list.addItem(item)
+        self._apply_filter()
         self._status.setText(f"{len(voices)} voice(s) loaded.")
         self._status.setStyleSheet("color: #2e7d32;")
+
+    def _apply_filter(self, *_: object) -> None:
+        needle = self._filter.text().strip().lower()
+        for i in range(self._list.count()):
+            item = self._list.item(i)
+            item.setHidden(bool(needle) and needle not in item.text().lower())
 
     def _accept_selected(self) -> None:
         item = self._list.currentItem()
