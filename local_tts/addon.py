@@ -51,6 +51,7 @@ class LocalTTSAddon:
         self._install_menu()
         self._rebind_save_audio_shortcut()
         gui_hooks.editor_did_init_buttons.append(self._add_editor_button)
+        gui_hooks.browser_menus_did_init.append(self._add_browser_action)
 
     def _install_menu(self) -> None:
         from aqt import mw
@@ -285,20 +286,24 @@ class LocalTTSAddon:
             tooltip("Local TTS: no mapped fields with text on this card.", period=3000)
             return
 
-        if card is not None:
-            preset = self.router.resolve_for_card(card, None)
-        else:
-            preset = self.router.resolve(deck_id=None, notetype_id=notetype_id, lang=None)
-        if preset is None:
+        langs = self._tag_langs(notetype)
+        jobs = []
+        for src, dst in targeted:
+            lang = langs.get(src)
+            preset = self._preset_for_export(card, notetype_id, lang)
+            if preset is not None:
+                jobs.append((src, dst, preset, lang))
+        if not jobs:
             log.warning("save audio: no preset resolved (card=%s)", card is not None)
             tooltip("Local TTS: no preset resolved — check routing/default preset.", period=4000)
             return
-        log.info("save audio: synthesizing %d field(s) with preset=%r",
-                  len(targeted), preset.name)
+        log.info("save audio: synthesizing %d field(s): %s", len(jobs),
+                 [(dst, p.name) for _src, dst, p, _lang in jobs])
         player = self.player
 
         def task() -> list[tuple[str, object]]:
-            return [(dst, player.synthesize_to_cache(note[src], preset)) for src, dst in targeted]
+            return [(dst, player.synthesize_to_cache(note[src], preset, lang))
+                    for src, dst, preset, lang in jobs]
 
         def on_done(fut) -> None:
             from .export import fill_field, store_and_reference
@@ -324,6 +329,148 @@ class LocalTTSAddon:
                 on_success()
 
         mw.taskman.run_in_background(task, on_done)
+
+    @staticmethod
+    def _tag_langs(notetype) -> dict[str, str]:
+        from .export import tts_tag_langs
+
+        return tts_tag_langs(
+            t.get(side, "")
+            for t in ((notetype or {}).get("tmpls") or [])
+            for side in ("qfmt", "afmt"))
+
+    def _preset_for_export(self, card, notetype_id, lang):
+        if card is not None:
+            return self.router.resolve_for_card(card, lang)
+        return self.router.resolve(deck_id=None, notetype_id=notetype_id, lang=lang)
+
+    def _add_browser_action(self, browser) -> None:
+        from aqt.qt import QAction
+
+        action = QAction("Local TTS: save audio for selected notes", browser)
+        # The open editor may hold unsaved text; flush it first so the batch
+        # reads it and doesn't get overwritten by it afterwards.
+        action.triggered.connect(
+            lambda _=False: browser.editor.call_after_note_saved(
+                lambda: self._batch_save_audio(browser)))
+        browser.form.menu_Notes.addAction(action)
+
+    def _batch_save_audio(self, browser) -> None:
+        from aqt import mw
+        from aqt.utils import askUser, showInfo, tooltip
+
+        from .export import field_map_for_notetype, plan_batch, prepare_media, run_batch
+
+        if self.player is None:
+            log.warning("batch save: player not initialized")
+            return
+        note_ids = browser.selected_notes()
+        if not note_ids:
+            tooltip("Local TTS: no notes selected.", period=3000, parent=browser)
+            return
+
+        mappings = getattr(self.config, "save_audio_field_map", {}) or {}
+        langs_by_notetype: dict[object, dict[str, str]] = {}
+
+        def lang_for(note, src):
+            if note.mid not in langs_by_notetype:
+                langs_by_notetype[note.mid] = self._tag_langs(note.note_type())
+            return langs_by_notetype[note.mid].get(src)
+
+        def preset_for(note, lang):
+            cards = note.cards()
+            return self._preset_for_export(cards[0] if cards else None, note.mid, lang)
+
+        plan = plan_batch(
+            (mw.col.get_note(nid) for nid in note_ids),
+            lambda note: field_map_for_notetype(mappings, note.mid),
+            preset_for, lang_for)
+
+        summary = [f"{len(note_ids)} note(s) selected.",
+                   f"Audio to generate: {len(plan.jobs)} field(s)."]
+        for count, label in (
+                (plan.filled, "audio field(s) already filled, skipped"),
+                (plan.unmapped_notes, "note(s) without a field mapping (Settings → Audio export)"),
+                (plan.misconfigured_notes, "note(s) with a mapping to a missing field"),
+                (plan.no_preset, "field(s) with no preset (check routing)")):
+            if count:
+                summary.append(f"{count} {label}.")
+        if not plan.jobs:
+            showInfo("\n".join(summary), parent=browser, title="Local TTS")
+            return
+        presets = sorted({job.preset.name for job in plan.jobs})
+        summary.append(f"\nPreset(s): {', '.join(presets)}")
+        summary.append("Cloud presets send the text to the provider and use your quota.")
+        if not askUser("\n".join(summary) + "\n\nContinue?", parent=browser,
+                       title="Local TTS"):
+            return
+
+        player = self.player
+        ffmpeg = self.cache.ffmpeg
+        total = len(plan.jobs)
+        mw.progress.start(max=total, label=f"Local TTS: 0 / {total}",
+                          parent=browser, immediate=True)
+
+        def on_progress(done: int, count: int) -> None:
+            mw.taskman.run_on_main(lambda: mw.progress.update(
+                label=f"Local TTS: {done} / {count}", value=done, max=count))
+
+        def synth(job):
+            cached = player.synthesize_to_cache(
+                job.text, job.preset, job.lang, raise_errors=True)
+            return None if cached is None else prepare_media(cached, ffmpeg)
+
+        def task():
+            return run_batch(plan.jobs, synth, mw.progress.want_cancel, on_progress)
+
+        def on_done(fut) -> None:
+            mw.progress.finish()
+            try:
+                result = fut.result()
+            except Exception as exc:
+                log.error("batch save failed: %s", exc)
+                showInfo(f"Local TTS: batch export failed — {exc}", parent=browser)
+                return
+            self._write_batch(browser, result)
+
+        mw.taskman.run_in_background(task, on_done)
+
+    def _write_batch(self, browser, result) -> None:
+        from aqt.operations import CollectionOp
+        from aqt.utils import showInfo
+
+        from .export import fill_field, is_blank_field, write_media
+
+        written: list[int] = []
+
+        def op(col):
+            notes = {}
+            for job, (name, data) in result.done:
+                note = notes.get(job.note_id) or col.get_note(job.note_id)
+                if not is_blank_field(note[job.audio_field]):
+                    continue
+                fill_field(note, job.audio_field, write_media(col, name, data), overwrite=True)
+                notes[job.note_id] = note
+                written.append(job.note_id)
+            return col.update_notes(list(notes.values()))
+
+        def report(_changes) -> None:
+            lines = [f"Saved audio for {len(written)} field(s)."]
+            if result.empty:
+                lines.append(f"{result.empty} field(s) had no speakable text.")
+            if result.failed:
+                lines.append(f"{result.failed} failed. First error: {result.first_error}")
+            if result.stopped == "failures":
+                lines.append("Stopped after repeated failures.")
+            elif result.stopped == "cancelled":
+                lines.append("Cancelled.")
+            if result.not_attempted:
+                lines.append(f"{result.not_attempted} not attempted. "
+                             "Run again to continue; filled fields are skipped.")
+            log.info("batch save: %s", " ".join(lines))
+            showInfo("\n".join(lines), parent=browser, title="Local TTS")
+
+        CollectionOp(parent=browser, op=op).success(report).run_in_background()
 
     def apply_config(self, new_cfg: Config) -> None:
         """Replace the running config and rebuild dependent state.

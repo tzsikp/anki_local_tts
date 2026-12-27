@@ -243,3 +243,85 @@ def test_validate_field_map_flags_missing_audio_field():
 def test_validate_field_map_flags_both_missing_independently():
     problems = validate_field_map(FIELD_MAP_SINGLE, set())
     assert len(problems) == 2
+
+
+# ---- batch export ----
+
+class _Note(dict):
+    def __init__(self, nid, **fields):
+        super().__init__(fields)
+        self.id = nid
+
+
+def _plan(notes, field_map={"S": "A"}, preset="p", lang="ja_JP"):
+    from local_tts.export import plan_batch
+
+    return plan_batch(notes, lambda n: field_map, lambda n, l: preset, lambda n, s: lang)
+
+
+def test_plan_batch_queues_only_empty_audio_with_text():
+    plan = _plan([_Note(1, S="x", A=""), _Note(2, S="x", A="<br>"),
+                  _Note(3, S="x", A="[sound:a.mp3]"), _Note(4, S="<br>", A=""),
+                  _Note(5, S="x", A='<img src="i.png">')])
+    assert [j.note_id for j in plan.jobs] == [1, 2]
+    assert plan.filled == 1 + 1
+    assert plan.jobs[0].lang == "ja_JP"
+
+
+def test_plan_batch_counts_unmapped_misconfigured_and_no_preset():
+    assert _plan([_Note(1, S="x", A="")], field_map={}).unmapped_notes == 1
+    assert _plan([_Note(1, S="x")]).misconfigured_notes == 1
+    assert _plan([_Note(1, S="x", A="")], preset=None).no_preset == 1
+
+
+def test_plan_batch_two_sources_for_one_audio_field_queue_once():
+    plan = _plan([_Note(1, S="x", T="y", A="")], field_map={"S": "A", "T": "A"})
+    assert len(plan.jobs) == 1
+
+
+def _run(outcomes, cancel_after=None):
+    from local_tts.export import BatchJob, run_batch
+
+    jobs = [BatchJob(i, "S", "A", "x", "p", None) for i in range(len(outcomes))]
+    calls = []
+
+    def synth(job):
+        calls.append(job.note_id)
+        value = outcomes[job.note_id]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    return run_batch(jobs, synth,
+                     lambda: cancel_after is not None and len(calls) >= cancel_after,
+                     lambda done, total: None)
+
+
+def test_run_batch_stops_after_three_consecutive_failures():
+    result = _run(["ok", RuntimeError("429"), RuntimeError("b"), RuntimeError("c"), "ok"])
+    assert (len(result.done), result.failed, result.not_attempted) == (1, 3, 1)
+    assert result.stopped == "failures"
+    assert result.first_error == "429"
+
+
+def test_run_batch_success_resets_failure_streak():
+    err = RuntimeError("e")
+    result = _run([err, err, "ok", err, err, None])
+    assert (len(result.done), result.failed, result.empty, result.stopped) == (1, 4, 1, "")
+
+
+def test_run_batch_cancel_keeps_finished_work():
+    result = _run(["a", "b", "c"], cancel_after=2)
+    assert (len(result.done), result.not_attempted, result.stopped) == (2, 1, "cancelled")
+
+
+def test_tts_tag_langs():
+    from local_tts.export import tts_tag_langs
+
+    templates = [
+        "{{^S_Audio}}{{tts ja_JP:S}}{{/S_Audio}}{{S_Audio}}",
+        "{{tts en_US speed=0.9 voices=LocalTTS:kana:M}}",
+        "{{tts en_US voices=LocalTTS:S}}",
+        "{{S}}",
+    ]
+    assert tts_tag_langs(templates) == {"S": "ja_JP", "M": "en_US"}

@@ -93,7 +93,8 @@ class LocalTTSPlayer(TTSProcessPlayer):
         self._last_field_text = text
 
     def synthesize_to_cache(self, field_text: str, preset: "Preset",
-                            lang: str | None = None) -> Path | None:
+                            lang: str | None = None,
+                            *, raise_errors: bool = False) -> Path | None:
         """Run the cleanup/regex/digit/marker pipeline for `field_text`
         under `preset`, then return the cache file — synthesizing on a
         miss. Shared by live review playback (`_play`) and the manual
@@ -143,6 +144,8 @@ class LocalTTSPlayer(TTSProcessPlayer):
             provider = self._addon.providers.get(preset.provider)
             if provider is None:
                 log.error("unknown provider %r in preset %r", preset.provider, preset.name)
+                if raise_errors:
+                    raise ProviderError(f"unknown provider {preset.provider!r}")
                 return None
             provider_settings = self._addon.config.provider_settings.get(preset.provider, {})
             try:
@@ -153,6 +156,8 @@ class LocalTTSPlayer(TTSProcessPlayer):
                 )
             except ProviderError as exc:
                 log.error("synth failed: %s", exc)
+                if raise_errors:
+                    raise
                 self._notify_once(f"{preset.provider}:{type(exc).__name__}", f"Local TTS: {exc}")
                 return None
             cached = self._addon.cache.put(key, data)
